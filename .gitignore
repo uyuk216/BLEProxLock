@@ -1,0 +1,10 @@
+.superpowers/
+.build/
+build/
+.swiftpm/
+*.xcodeproj/xcuserdata/
+spikes/out/
+spikes/bin/
+spikes/.module-cache/
+.DS_Store
+dist/

@@ -1,0 +1,63 @@
+name: build
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          if ! [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag $GITHUB_REF_NAME is not vX.Y.Z"; exit 1
+          fi
+          echo "$VER" > VERSION
+      - name: Test
+        run: swift test
+      - name: Import signing certificate
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          SIGNING_P12_BASE64: ${{ secrets.SIGNING_P12_BASE64 }}
+          SIGNING_P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
+        run: |
+          if [ -z "$SIGNING_P12_BASE64" ] || [ -z "$SIGNING_P12_PASSWORD" ]; then
+            echo "::error::SIGNING_P12_BASE64 / SIGNING_P12_PASSWORD secrets are required for releases"; exit 1
+          fi
+          KC="$RUNNER_TEMP/release.keychain-db"
+          KC_PASS="$(openssl rand -base64 24)"
+          echo "$SIGNING_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/release.p12"
+          security create-keychain -p "$KC_PASS" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KC_PASS" "$KC"
+          security import "$RUNNER_TEMP/release.p12" -k "$KC" -P "$SIGNING_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KC_PASS" "$KC" > /dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/release.p12"
+          echo "SIGN_IDENTITY=BLEProxLock Release" >> "$GITHUB_ENV"
+      - name: Package
+        # Tag builds sign with "BLEProxLock Release" (SIGN_IDENTITY from the step above); other builds are ad-hoc.
+        run: bash scripts/package-release.sh
+      - name: Check release version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/BLEProxLock.app/Contents/Info.plist)" = "$VER"
+          test -f "dist/BLEProxLock-$VER.zip" && test -f "dist/BLEProxLock-$VER.zip.sha256"
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/BLEProxLock-*.zip
+            dist/BLEProxLock-*.zip.sha256
+      - name: Remove temporary keychain
+        if: always() && startsWith(github.ref, 'refs/tags/v')
+        run: security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true
