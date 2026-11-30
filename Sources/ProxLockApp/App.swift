@@ -5,9 +5,8 @@ struct ProxLockApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        Settings {
-            SettingsView(model: appDelegate.model)
-        }
+        // The real Settings window is an AppKit window owned by AppModel (see openSettings).
+        Settings { EmptyView() }
     }
 }
 

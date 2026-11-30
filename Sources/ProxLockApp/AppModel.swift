@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import SwiftUI
 import ApplicationServices
 import ServiceManagement
 import ProxCore
@@ -433,11 +434,21 @@ final class AppModel: ObservableObject {
     func openSettings(tab: SettingsTab? = nil) {
         if let tab { settingsTab = tab }
         NSApp.activate(ignoringOtherApps: true)
-        // macOS 14+ uses showSettingsWindow:, macOS 13 uses showPreferencesWindow:.
-        if !NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) {
-            NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
+        // Our own window instead of the SwiftUI Settings scene: the private showSettingsWindow:
+        // action did nothing in release builds made with other SDKs (no app menu in this agent app).
+        if ownedSettingsWindow == nil {
+            let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(model: self)))
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            window.isReleasedWhenClosed = false
+            window.title = "BLEProxLock"
+            window.contentMinSize = NSSize(width: 760, height: 600)
+            window.setContentSize(NSSize(width: 760, height: 600))
+            window.center()
+            ownedSettingsWindow = window
         }
+        ownedSettingsWindow?.makeKeyAndOrderFront(nil)
     }
+    private var ownedSettingsWindow: NSWindow?
 
     /// Carries out a warning's fix (opens System Settings or a Settings tab).
     func perform(_ fix: AppWarning.Fix) {
