@@ -33,11 +33,27 @@ public final class RouterMACProvider: RouterMACProviding {
     }
 
     private func dynamicStoreRouterMAC() -> String? {
-        guard let store = SCDynamicStoreCreate(nil, "BLEProxLock" as CFString, nil, nil),
-              let global = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
-              let service = global["PrimaryService"] as? String,
-              let ipv4 = SCDynamicStoreCopyValue(store, "State:/Network/Service/\(service)/IPv4" as CFString) as? [String: Any]
-        else { return nil }
+        guard let store = SCDynamicStoreCreate(nil, "BLEProxLock" as CFString, nil, nil) else { return nil }
+        // The primary service first. A VPN (utun) is often primary and has no router hardware
+        // address, so fall back to any other service that resolved its router (Wi-Fi, Ethernet).
+        var services: [String] = []
+        if let global = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
+           let primary = global["PrimaryService"] as? String {
+            services.append(primary)
+        }
+        if let keys = SCDynamicStoreCopyKeyList(store, "State:/Network/Service/[^/]+/IPv4" as CFString) as? [String] {
+            services += keys.compactMap { $0.split(separator: "/").dropFirst(3).first.map(String.init) }
+                .filter { !services.contains($0) }.sorted()
+        }
+        for service in services {
+            guard let ipv4 = SCDynamicStoreCopyValue(store, "State:/Network/Service/\(service)/IPv4" as CFString) as? [String: Any]
+            else { continue }
+            if let mac = routerHardwareAddress(in: ipv4) { return mac }
+        }
+        return nil
+    }
+
+    private func routerHardwareAddress(in ipv4: [String: Any]) -> String? {
         if let mac = ipv4["ARPResolvedHardwareAddress"] as? String, let n = normalizeMAC(mac) { return n }
         if let signature = ipv4["NetworkSignature"] as? String,
            let part = signature.split(separator: ";").first(where: { $0.hasPrefix("IPv4.RouterHardwareAddress=") }) {
