@@ -19,7 +19,8 @@ mkdir -p dist
 assemble_app "$BIN" "$APP" "$VERSION"
 # No hardened runtime (--options runtime): it is only needed for notarization, and this app is not notarized.
 # --timestamp=none: no Apple timestamp server is involved for self-signed / ad-hoc identities.
-codesign --force --timestamp=none --sign "${SIGN_IDENTITY:--}" "$APP"
+codesign --force --timestamp=none --sign "${SIGN_IDENTITY:--}" "$APP"  # no --deep: keeps the helper signature
+check_keyhelper "$APP"
 codesign --verify --strict --deep "$APP"
 echo "Signed with: ${SIGN_IDENTITY:-ad-hoc}"
 codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => /designated requirement: /p'

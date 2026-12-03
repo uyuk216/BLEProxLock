@@ -44,6 +44,15 @@ jobs:
       - name: Package
         # Tag builds sign with "BLEProxLock Release" (SIGN_IDENTITY from the step above); other builds are ad-hoc.
         run: bash scripts/package-release.sh
+      - name: Check key helper is unchanged
+        # The helper is committed pre-signed and must never be rebuilt here: its cdhash is what users'
+        # keychain items trust. Fail if the packaged copy differs from the committed binary.
+        run: |
+          WANT="$(bash scripts/keyhelper-cdhash.sh Resources/Helpers/bleproxlock-keyhelper)"
+          GOT="$(bash scripts/keyhelper-cdhash.sh dist/BLEProxLock.app/Contents/Helpers/bleproxlock-keyhelper)"
+          echo "committed=$WANT packaged=$GOT"
+          test -n "$WANT" && test "$WANT" = "$GOT"
+          cmp Resources/Helpers/bleproxlock-keyhelper dist/BLEProxLock.app/Contents/Helpers/bleproxlock-keyhelper
       - name: Check release version
         if: startsWith(github.ref, 'refs/tags/v')
         run: |

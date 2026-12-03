@@ -8,7 +8,8 @@ BIN="$(swift build -c release --product ProxLockApp --disable-sandbox -Xswiftc -
 source scripts/lib-bundle.sh
 APP=build/BLEProxLock.app
 assemble_app "$BIN" "$APP" "$(tr -d '[:space:]' < VERSION)"
-codesign --force --timestamp=none --sign "${SIGN_IDENTITY:--}" "$APP"
+codesign --force --timestamp=none --sign "${SIGN_IDENTITY:--}" "$APP"  # no --deep: keeps the helper signature
+check_keyhelper "$APP"
 echo "Built $APP"
 echo "Note: ad-hoc signing changes the code identity each build, so Bluetooth/Accessibility permissions reset."
 echo "      Set SIGN_IDENTITY to a stable signing identity to keep permissions across builds."

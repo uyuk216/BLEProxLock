@@ -168,7 +168,12 @@ final class AppModel: ObservableObject {
     }
 
     private let store = UserDefaultsSettingsStore()
-    private let passwords = KeychainPasswordStore()
+    private let passwords = HelperPasswordStore()
+    /// Pre-helper item (account "mac-login"). Never read (that would prompt); only checked by attributes and deleted.
+    private let legacyPasswords = KeychainPasswordStore()
+    /// The old item exists but the helper has none: the user must register once more after this update.
+    /// Read on `queue`, written on main; guarded by `latestLock`.
+    private var legacyNeedsReRegister = false
     private let screen = ScreenController()
     private let router = RouterMACProvider()
     private let scanner: BLEScanner
@@ -215,6 +220,8 @@ final class AppModel: ObservableObject {
         }
         // Attributes-only check: never loads the password or shows a Keychain prompt.
         passwordRegistered = passwords.isRegistered
+        // Attributes-only (no prompt). The old item is never read automatically.
+        legacyNeedsReRegister = !passwordRegistered && legacyPasswords.isRegistered
         screenLocked = screen.isLocked
         refreshLaunchAtLogin()
         // Launch is a fresh observation window: no lock during grace, router refreshed first.
@@ -353,6 +360,11 @@ final class AppModel: ObservableObject {
         case .passwordUnavailable:
             warns.append(AppWarning(text: L("保存したパスワードを読めません。設定でもう一度登録してください"), fixLabel: L("パスワードを登録し直す…"), fix: .appSettings(.general)))
         case .bluetoothUnavailable, nil: break
+        }
+        latestLock.lock(); let legacyOnly = legacyNeedsReRegister; latestLock.unlock()
+        if legacyOnly && status.warning != .passwordUnavailable {
+            // Updated from a version that stored the password directly; the helper's item is new.
+            warns.append(AppWarning(text: L("保存したパスワードを読めません。設定でもう一度登録してください"), fixLabel: L("パスワードを登録し直す…"), fix: .appSettings(.general)))
         }
         if UserDefaults.standard.bool(forKey: "DiagnosticLogging") {
             let sig = "locked=\(screen.isLocked) mode=\(status.placeMode) ax=\(AXIsProcessTrusted()) warn=\(String(describing: status.warning)) " + rows.map { "\(DiagnosticLog.shortHash($0.id)):\($0.presence)/\($0.rssi.map(String.init) ?? "-")" }.joined(separator: ",")
@@ -562,10 +574,23 @@ final class AppModel: ObservableObject {
 
     func savePassword(_ p: String) {
         guard !p.isEmpty else { return }
-        do { try passwords.write(p); passwordRegistered = passwords.isRegistered } catch { message = L("パスワードをキーチェーンに保存できませんでした。もう一度「登録」を押してください。続く場合はキーチェーンアクセスでログインキーチェーンを確認してください。") }
+        do {
+            try passwords.write(p); passwordRegistered = passwords.isRegistered
+            if passwordRegistered { setLegacyNeedsReRegister(false) }
+        } catch { message = L("パスワードをキーチェーンに保存できませんでした。もう一度「登録」を押してください。続く場合はキーチェーンアクセスでログインキーチェーンを確認してください。") }
     }
 
     func clearPassword() {
-        do { try passwords.clear(); passwordRegistered = passwords.isRegistered } catch { message = L("パスワードをキーチェーンから削除できませんでした。もう一度「削除」を押してください。") }
+        do {
+            try passwords.clear()
+            // Also remove the pre-helper item (this may show a Keychain prompt; explicit user action only).
+            if legacyPasswords.isRegistered { try legacyPasswords.clear() }
+            setLegacyNeedsReRegister(false)
+            passwordRegistered = passwords.isRegistered
+        } catch { message = L("パスワードをキーチェーンから削除できませんでした。もう一度「削除」を押してください。") }
+    }
+
+    private func setLegacyNeedsReRegister(_ v: Bool) {
+        latestLock.lock(); legacyNeedsReRegister = v; latestLock.unlock()
     }
 }
