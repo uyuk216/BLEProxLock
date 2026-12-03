@@ -153,6 +153,7 @@
 "メディアの再生だけ" = "Nur Medien fortsetzen";
 "手動でロックしたときは自動で解除しない" = "Nach manueller Sperre nicht automatisch entsperren";
 "メニューの「今すぐロック」や Control+Command+Q でロックしたときは、端末が近づいても解除しません" = "Nach Sperren über „Jetzt sperren“ im Menü oder Control-Befehl-Q wird nicht entsperrt, auch wenn das Gerät näher kommt";
+"カスタム" = "Eigene";
 "アプリ" = "App";
 "ログイン時に起動" = "Beim Anmelden öffnen";
 "パスワード" = "Passwort";

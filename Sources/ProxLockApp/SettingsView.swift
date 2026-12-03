@@ -41,7 +41,8 @@ final class SettingsTabViewController: NSTabViewController {
     /// Content height per tab. 端末/説明書/場所 scroll inside when longer; 一般 fits without scrolling.
     static func height(_ tab: SettingsTab) -> CGFloat {
         switch tab {
-        case .devices, .general, .manual: return Metrics.windowHeight
+        case .devices, .manual: return Metrics.windowHeight
+        case .general: return 700   // fits without scrolling, including 「アップデートを自動で確認」
         case .places: return 440
         }
     }
@@ -78,6 +79,8 @@ final class SettingsTabViewController: NSTabViewController {
         super.tabView(tabView, didSelect: tabViewItem)
         if let tab = (tabViewItem?.identifier as? String).flatMap(SettingsTab.init(rawValue:)), model.settingsTab != tab { model.settingsTab = tab }
         if let tab = (tabViewItem?.identifier as? String).flatMap(SettingsTab.init(rawValue:)) { view.window?.title = Self.title(tab) }
+        // Don't start with the cursor blinking in the password field; focus only when clicked.
+        DispatchQueue.main.async { [weak self] in self?.view.window?.makeFirstResponder(nil) }
     }
 }
 
@@ -271,12 +274,6 @@ private struct DeviceEditor: View {
                     Text("広告(接続せず、端末が出す電波を受け取るだけ。Apple Watch など向け)").tag(TrackingMode.advertise)
                 }
                 RSSIPresetPicker(lock: thr(\.lockRSSI), unlock: thr(\.unlockRSSI))
-                DisclosureGroup(L("詳細(電波の強さを数値で指定)")) {
-                    DBMField(title: "ロック: 弱いほど遠くでロック", value: thr(\.lockRSSI), range: -100...(-21),
-                             hint: "これより弱くなると「遠い」。おすすめ -60〜-65 dBm")
-                    DBMField(title: "解除", value: thr(\.unlockRSSI), range: -99...(-20),
-                             hint: "これより強くなると「近い」。ロックの値より 10 dB 以上強く")
-                }
                 if thr(\.unlockRSSI).wrappedValue <= thr(\.lockRSSI).wrappedValue {
                     Problem("解除の値がロックの値以下です。解除の値を上げてください")
                 }
@@ -545,31 +542,40 @@ private struct RSSIPresetPicker: View {
         Preset(name: "遠め", lock: -72, unlock: -55),
     ]
 
+    @State private var customChosen = false
+    private static let customTag = -1
+
     var body: some View {
         let match = Self.presets.firstIndex { $0.lock == lock && $0.unlock == unlock }
+        // A fifth segment 「カスタム」 shows the exact-value fields; a stored pair that matches no preset selects it.
+        let isCustom = customChosen || match == nil
         VStack(alignment: .leading, spacing: Space.related) {
             Text(L("ロックする距離"))
-            Picker(L("ロックする距離"), selection: Binding<Int?>(
-                get: { match },
+            Picker(L("ロックする距離"), selection: Binding<Int>(
+                get: { isCustom ? Self.customTag : match! },
                 set: { i in
-                    guard let i else { return }
+                    guard i != Self.customTag else { customChosen = true; return }
+                    customChosen = false
                     let p = Self.presets[i]
                     // Order the writes so the unlock > lock clamp never fires in between.
                     if p.lock < lock { lock = p.lock; unlock = p.unlock } else { unlock = p.unlock; lock = p.lock }
                 })) {
                 ForEach(Self.presets.indices, id: \.self) { i in
-                    Text(L(Self.presets[i].name)).tag(Optional(i))
+                    Text(L(Self.presets[i].name)).tag(i)
                 }
+                Text(L("カスタム")).tag(Self.customTag)
             }
             .labelsHidden()
             .pickerStyle(.segmented)
             .controlSize(.large)
             .frame(maxWidth: .infinity)
-            .accessibilityValue(match == nil ? Lf("カスタム(%ld / %ld dBm)", lock, unlock)
-                                             : Lf("%@(%ld / %ld dBm)", L(Self.presets[match!].name), lock, unlock))
-            if match == nil {
-                Text(verbatim: Lf("カスタム(%ld / %ld dBm)", lock, unlock))
-                    .foregroundStyle(.secondary)
+            .accessibilityValue(isCustom ? Lf("カスタム(%ld / %ld dBm)", lock, unlock)
+                                         : Lf("%@(%ld / %ld dBm)", L(Self.presets[match!].name), lock, unlock))
+            if isCustom {
+                DBMField(title: "ロック: 弱いほど遠くでロック", value: $lock, range: -100...(-21),
+                         hint: "これより弱くなると「遠い」。おすすめ -60〜-65 dBm")
+                DBMField(title: "解除", value: $unlock, range: -99...(-20),
+                         hint: "これより強くなると「近い」。ロックの値より 10 dB 以上強く")
             }
         }
     }

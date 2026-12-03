@@ -199,6 +199,7 @@ T = {
 "メディアの再生だけ": ["Resume media only", "仅继续播放媒体", "僅繼續播放媒體", "미디어 재생만", "Solo reanudar contenido", "Reprendre les médias seulement", "Nur Medien fortsetzen"],
 "手動でロックしたときは自動で解除しない": ["Don’t auto-unlock after a manual lock", "手动锁定后不自动解锁", "手動鎖定後不自動解鎖", "수동으로 잠근 경우 자동 해제 안 함", "No desbloquear automáticamente tras un bloqueo manual", "Ne pas déverrouiller après un verrouillage manuel", "Nach manueller Sperre nicht automatisch entsperren"],
 "メニューの「今すぐロック」や Control+Command+Q でロックしたときは、端末が近づいても解除しません": ["When you lock with Lock Now in the menu or Control-Command-Q, it won’t unlock even when your device comes near", "通过菜单中的“立即锁定”或 Control-Command-Q 锁定时，即使设备靠近也不解锁", "透過選單中的「立即鎖定」或 Control-Command-Q 鎖定時，即使裝置靠近也不解鎖", "메뉴의 ‘지금 잠그기’나 Control-Command-Q로 잠근 경우 기기가 가까워져도 해제하지 않습니다", "Si bloqueas con Bloquear ahora en el menú o con Control-Comando-Q, no se desbloqueará aunque el dispositivo se acerque", "Si vous verrouillez avec Verrouiller maintenant ou Contrôle-Commande-Q, le Mac ne se déverrouille pas même si l’appareil s’approche", "Nach Sperren über „Jetzt sperren“ im Menü oder Control-Befehl-Q wird nicht entsperrt, auch wenn das Gerät näher kommt"],
+"カスタム": ["Custom", "自定义", "自訂", "사용자 지정", "Personalizado", "Personnalisé", "Eigene"],
 "アプリ": ["App", "应用", "App", "앱", "App", "App", "App"],
 "ログイン時に起動": ["Open at Login", "登录时打开", "登入時打開", "로그인 시 열기", "Abrir al iniciar sesión", "Ouvrir à la connexion", "Beim Anmelden öffnen"],
 "パスワード": ["Password", "密码", "密碼", "암호", "Contraseña", "Mot de passe", "Passwort"],

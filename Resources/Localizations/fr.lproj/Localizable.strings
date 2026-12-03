@@ -153,6 +153,7 @@
 "メディアの再生だけ" = "Reprendre les médias seulement";
 "手動でロックしたときは自動で解除しない" = "Ne pas déverrouiller après un verrouillage manuel";
 "メニューの「今すぐロック」や Control+Command+Q でロックしたときは、端末が近づいても解除しません" = "Si vous verrouillez avec Verrouiller maintenant ou Contrôle-Commande-Q, le Mac ne se déverrouille pas même si l’appareil s’approche";
+"カスタム" = "Personnalisé";
 "アプリ" = "App";
 "ログイン時に起動" = "Ouvrir à la connexion";
 "パスワード" = "Mot de passe";

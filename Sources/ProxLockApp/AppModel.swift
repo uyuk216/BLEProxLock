@@ -465,6 +465,7 @@ final class AppModel: ObservableObject {
             settingsWindow = window
         }
         ownedSettingsWindow?.makeKeyAndOrderFront(nil)
+        DispatchQueue.main.async { [weak self] in self?.ownedSettingsWindow?.makeFirstResponder(nil) }
     }
     private var ownedSettingsWindow: NSWindow?
 

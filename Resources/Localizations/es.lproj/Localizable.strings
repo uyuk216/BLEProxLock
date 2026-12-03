@@ -153,6 +153,7 @@
 "メディアの再生だけ" = "Solo reanudar contenido";
 "手動でロックしたときは自動で解除しない" = "No desbloquear automáticamente tras un bloqueo manual";
 "メニューの「今すぐロック」や Control+Command+Q でロックしたときは、端末が近づいても解除しません" = "Si bloqueas con Bloquear ahora en el menú o con Control-Comando-Q, no se desbloqueará aunque el dispositivo se acerque";
+"カスタム" = "Personalizado";
 "アプリ" = "App";
 "ログイン時に起動" = "Abrir al iniciar sesión";
 "パスワード" = "Contraseña";

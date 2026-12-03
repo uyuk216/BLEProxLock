@@ -153,6 +153,7 @@
 "メディアの再生だけ" = "Resume media only";
 "手動でロックしたときは自動で解除しない" = "Don’t auto-unlock after a manual lock";
 "メニューの「今すぐロック」や Control+Command+Q でロックしたときは、端末が近づいても解除しません" = "When you lock with Lock Now in the menu or Control-Command-Q, it won’t unlock even when your device comes near";
+"カスタム" = "Custom";
 "アプリ" = "App";
 "ログイン時に起動" = "Open at Login";
 "パスワード" = "Password";
