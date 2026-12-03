@@ -168,6 +168,18 @@
 "自動ロック: 停止中 — 権限不足" = "Verrouillage automatique : arrêté — autorisation manquante";
 "自動ロック: 停止中 — この場所にいるため" = "Verrouillage automatique : arrêté — dans ce lieu";
 "自動ロック: 停止中 — 「%@」にいるため" = "Verrouillage automatique : arrêté — à « %@ »";
+"ロックする距離" = "Distance de verrouillage";
+"すぐ近く" = "Très près";
+"近め" = "Près";
+"ふつう" = "Normal";
+"遠め" = "Loin";
+"カスタム(%ld / %ld dBm)" = "Personnalisé (%ld / %ld dBm)";
+"%@(%ld / %ld dBm)" = "%@ (%ld / %ld dBm)";
+"詳細(電波の強さを数値で指定)" = "Avancé (puissance du signal en dBm)";
+"ロック: 弱いほど遠くでロック" = "Verrouillage : plus faible = verrouille plus loin";
+"解除" = "Déverrouillage";
+"自動ロック: 一時停止中" = "Verrouillage automatique : en pause";
+"手動で解除したため、あと %ld 秒は自動ロックしません" = "Déverrouillé manuellement — pas de verrouillage automatique pendant %ld s";
 "自動ロック: 停止中 — 一時的に判定から外し中" = "Verrouillage automatique : arrêté — appareils ignorés temporairement";
 "端末が近づくと解除します" = "Se déverrouille quand votre appareil s’approche";
 "パスワード未登録のため自動解除しません" = "Aucun mot de passe enregistré : pas de déverrouillage automatique";

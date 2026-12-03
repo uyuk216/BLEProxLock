@@ -54,7 +54,7 @@ struct ManualTab: View {
                 }
                 Text(verbatim: "BLEProxLock \(AppInfo.version)").font(.callout).foregroundStyle(.secondary)
             }
-            // Reading column (~600 pt), reflows when the window is resized, left-aligned.
+            // Reading column (~600 pt), left-aligned.
             .frame(maxWidth: ManualMetrics.readingWidth, alignment: .leading)
             .padding(Space.section)
             .frame(maxWidth: .infinity, alignment: .leading)

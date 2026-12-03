@@ -45,6 +45,8 @@ struct PublishedStatus: Equatable {
     var placeMode: PlaceMode
     var routerMAC: String?
     var warnings: [AppWarning]
+    /// End of the auto-lock pause after a manual unlock (nil when not paused).
+    var manualPauseUntil: Date? = nil
 
     /// RSSI jitter below this many dB does not wake the main thread (only while Settings is visible;
     /// otherwise RSSI changes are not published at all).
@@ -52,7 +54,7 @@ struct PublishedStatus: Equatable {
 
     func isClose(to other: PublishedStatus, rssiTolerance: Int? = Self.rssiTolerance) -> Bool {
         placeName == other.placeName && placeMode == other.placeMode && routerMAC == other.routerMAC
-            && warnings == other.warnings && rows.count == other.rows.count
+            && warnings == other.warnings && manualPauseUntil == other.manualPauseUntil && rows.count == other.rows.count
             && zip(rows, other.rows).allSatisfy { $0.isClose(to: $1, tolerance: rssiTolerance) }
     }
 }
@@ -110,6 +112,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var placeMode: PlaceMode = .normal
     @Published private(set) var routerMAC: String?
     @Published private(set) var warnings: [AppWarning] = []
+    /// End of the 60 s auto-lock pause after a manual unlock; nil otherwise.
+    @Published private(set) var manualPauseUntil: Date?
     @Published private(set) var ignoredNow: Set<String> = []
     @Published private(set) var passwordRegistered = false
     @Published private(set) var launchAtLogin = false
@@ -122,6 +126,13 @@ final class AppModel: ObservableObject {
 
     /// True while the screen is locked (by notification or by asking the session); covers an unlock in progress.
     var isScreenLockedNow: Bool { screenLocked || screen.isLocked }
+
+    /// Whole seconds left (rounded up) in the pause after a manual unlock, or nil.
+    func manualPauseRemaining(now: Date = Date()) -> Int? {
+        guard let until = manualPauseUntil else { return nil }
+        let left = until.timeIntervalSince(now)
+        return left > 0 ? Int(left.rounded(.up)) : nil
+    }
 
     var hasWarning: Bool { !warnings.isEmpty }
 
@@ -215,18 +226,7 @@ final class AppModel: ObservableObject {
             let tab: SettingsTab? = ["devices": .devices, "places": .places, "general": .general, "manual": .manual][name]
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.openSettings(tab: tab) }
         }
-        // Developer hook: BLEPROXLOCK_WINDOW_SIZE=WxH resizes the Settings window after it opens (UI only).
-        if let spec = ProcessInfo.processInfo.environment["BLEPROXLOCK_WINDOW_SIZE"] {
-            let parts = spec.lowercased().split(separator: "x").compactMap { Double($0) }
-            if parts.count == 2, parts[0] > 0, parts[1] > 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-                    guard let window = self?.settingsWindow else { return }
-                    let min = window.contentMinSize
-                    window.setContentSize(NSSize(width: Swift.max(parts[0], min.width), height: Swift.max(parts[1], min.height)))
-                    window.center()
-                }
-            }
-        }
+        // BLEPROXLOCK_WINDOW_SIZE is ignored: the Settings window has a fixed size per tab now.
         // Developer hook for scripts/screenshots.sh: force light or dark appearance (UI only).
         if let name = ProcessInfo.processInfo.environment["BLEPROXLOCK_APPEARANCE"],
            let appearance = ["light": NSAppearance.Name.aqua, "dark": .darkAqua][name] {
@@ -361,7 +361,8 @@ final class AppModel: ObservableObject {
         }
         let next = PublishedStatus(rows: rows,
                                    placeName: place?.name ?? (status.routerMAC == nil ? L("不明") : L("未登録の場所")),
-                                   placeMode: status.placeMode, routerMAC: status.routerMAC, warnings: warns)
+                                   placeMode: status.placeMode, routerMAC: status.routerMAC, warnings: warns,
+                                   manualPauseUntil: status.suppression?.reason == .manualUnlock ? status.suppression?.until : nil)
         latestLock.lock(); latestStatus = next; latestLock.unlock()
         // RSSI only matters while Settings shows it; otherwise publish presence-level changes only.
         let tolerance: Int? = settingsVisibleOnQueue ? PublishedStatus.rssiTolerance : nil
@@ -377,6 +378,7 @@ final class AppModel: ObservableObject {
         if placeMode != next.placeMode { placeMode = next.placeMode }
         if routerMAC != next.routerMAC { routerMAC = next.routerMAC }
         if warnings != next.warnings { warnings = next.warnings }
+        if manualPauseUntil != next.manualPauseUntil { manualPauseUntil = next.manualPauseUntil }
     }
 
     /// Main thread. Brings the published properties up to the latest tick (fresh RSSI included),
@@ -438,14 +440,17 @@ final class AppModel: ObservableObject {
         // Our own window instead of the SwiftUI Settings scene: the private showSettingsWindow:
         // action did nothing in release builds made with other SDKs (no app menu in this agent app).
         if ownedSettingsWindow == nil {
-            let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(model: self)))
-            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            // Toolbar-style tabs (NSTabViewController) like a native macOS Settings window.
+            let window = NSWindow(contentViewController: SettingsTabViewController(model: self))
+            // Like a native preferences window: fixed size per tab, no zoom, no full screen.
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.toolbarStyle = .preference
+            window.collectionBehavior = [.fullScreenNone]
+            window.standardWindowButton(.zoomButton)?.isEnabled = false
             window.isReleasedWhenClosed = false
-            window.title = "BLEProxLock"
-            window.contentMinSize = NSSize(width: 760, height: 600)
-            window.setContentSize(NSSize(width: 760, height: 600))
             window.center()
             ownedSettingsWindow = window
+            settingsWindow = window
         }
         ownedSettingsWindow?.makeKeyAndOrderFront(nil)
     }

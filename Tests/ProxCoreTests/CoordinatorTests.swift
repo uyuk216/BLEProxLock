@@ -239,6 +239,31 @@ final class CoordinatorTests: XCTestCase {
         XCTAssertEqual(f.screen.lockCalls, 1)
     }
 
+    func test_manualUnlock_statusReportsRemainingSuppression() {
+        let f = Fixture(); f.screen.isLocked = true
+        let coordinator = f.makeCoordinator()
+        f.sample(-80); f.advance(6)
+        coordinator.tick()
+        XCTAssertNil(coordinator.status().suppression)
+        f.screen.isLocked = false
+        coordinator.tick()
+        let s = coordinator.status().suppression
+        XCTAssertEqual(s?.reason, .manualUnlock)
+        XCTAssertEqual(s?.remaining ?? 0, 60, accuracy: 0.001)
+        f.advance(20.5)
+        XCTAssertEqual(coordinator.status().suppression?.remaining ?? 0, 39.5, accuracy: 0.001)
+        f.advance(39.5)
+        XCTAssertNil(coordinator.status().suppression)
+    }
+
+    func test_requestedSuppression_reportsRequestedReason() {
+        let f = Fixture()
+        let coordinator = f.makeCoordinator()
+        coordinator.suppressAutoLock(until: f.now.addingTimeInterval(10))
+        XCTAssertEqual(coordinator.status().suppression?.reason, .requested)
+        XCTAssertEqual(coordinator.status().suppression?.remaining ?? 0, 10, accuracy: 0.001)
+    }
+
     func test_coordinatorUnlock_doesNotStartManualSuppression() {
         let f = Fixture()
         let coordinator = f.makeCoordinator()

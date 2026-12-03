@@ -1,50 +1,106 @@
 import AppKit
+import Combine
 import SwiftUI
 import ProxCore
 
-/// Reports the NSWindow hosting the view so AppModel can tell the Settings window apart.
-private struct WindowAccessor: NSViewRepresentable {
-    let onWindow: (NSWindow?) -> Void
+/// Native Settings window content: toolbar-style tabs (icon + label), one SwiftUI view per tab.
+/// The window title follows the selected tab; selection stays in sync with `model.settingsTab`.
+final class SettingsTabViewController: NSTabViewController {
+    private let model: AppModel
+    private var cancellable: AnyCancellable?
+    private static let order: [SettingsTab] = [.devices, .places, .general, .manual]
 
-    func makeNSView(context: Context) -> NSView {
-        let view = TrackingView()
-        view.onWindow = onWindow
-        return view
-    }
-    func updateNSView(_ nsView: NSView, context: Context) {}
-
-    private final class TrackingView: NSView {
-        var onWindow: ((NSWindow?) -> Void)?
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            onWindow?(window)
+    init(model: AppModel) {
+        self.model = model
+        super.init(nibName: nil, bundle: nil)
+        tabStyle = .toolbar
+        canPropagateSelectedChildViewControllerTitle = false
+        for tab in Self.order {
+            let host = NSHostingController(rootView: SettingsPane(model: model, tab: tab))
+            host.sizingOptions = []
+            // Fixed size per tab; NSTabViewController animates the window height on switch (top-left kept).
+            host.preferredContentSize = NSSize(width: Metrics.windowWidth, height: Self.height(tab))
+            let item = NSTabViewItem(viewController: host)
+            item.label = Self.title(tab)
+            item.image = NSImage(systemSymbolName: Self.symbol(tab), accessibilityDescription: Self.title(tab))
+            item.identifier = tab
+            addTabViewItem(item)
         }
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    static func title(_ tab: SettingsTab) -> String {
+        switch tab {
+        case .devices: return L("端末")
+        case .places: return L("場所")
+        case .general: return L("一般")
+        case .manual: return L("説明書")
+        }
+    }
+    /// Content height per tab. 端末/説明書/場所 scroll inside when longer; 一般 fits without scrolling.
+    static func height(_ tab: SettingsTab) -> CGFloat {
+        switch tab {
+        case .devices, .general, .manual: return Metrics.windowHeight
+        case .places: return 440
+        }
+    }
+    static func symbol(_ tab: SettingsTab) -> String {
+        switch tab {
+        case .devices: return "iphone"
+        case .places: return "house"
+        case .general: return "gearshape"
+        case .manual: return "book"
+        }
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        select(model.settingsTab)
+        cancellable = model.$settingsTab.receive(on: RunLoop.main).sink { [weak self] tab in self?.select(tab) }
+    }
+
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        updateTitle()
+    }
+
+    private func select(_ tab: SettingsTab) {
+        guard let index = Self.order.firstIndex(of: tab), selectedTabViewItemIndex != index else { updateTitle(); return }
+        selectedTabViewItemIndex = index
+    }
+
+    private func updateTitle() {
+        view.window?.title = Self.title(model.settingsTab)
+    }
+
+    override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        super.tabView(tabView, didSelect: tabViewItem)
+        if let tab = tabViewItem?.identifier as? SettingsTab, model.settingsTab != tab { model.settingsTab = tab }
+        if let tab = tabViewItem?.identifier as? SettingsTab { view.window?.title = Self.title(tab) }
     }
 }
 
-struct SettingsView: View {
+/// One tab's SwiftUI content, filling the window. Only the selected pane presents the alert.
+private struct SettingsPane: View {
     @ObservedObject var model: AppModel
+    let tab: SettingsTab
 
     var body: some View {
-        TabView(selection: $model.settingsTab) {
-            DevicesTab(model: model).tabItem { Label("端末", systemImage: "iphone") }.tag(SettingsTab.devices)
-            PlacesTab(model: model).tabItem { Label("場所", systemImage: "house") }.tag(SettingsTab.places)
-            GeneralTab(model: model).tabItem { Label("一般", systemImage: "gearshape") }.tag(SettingsTab.general)
-            ManualTab().tabItem { Label("説明書", systemImage: "book") }.tag(SettingsTab.manual)
+        content
+            .frame(width: Metrics.windowWidth, height: SettingsTabViewController.height(tab), alignment: .top)
+            .alert("確認してください", isPresented: Binding(get: { model.settingsTab == tab && model.message != nil },
+                                                    set: { if !$0 { model.message = nil } })) {
+                Button("OK") { model.message = nil }
+            } message: { Text(model.message ?? "") }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch tab {
+        case .devices: DevicesTab(model: model)
+        case .places: PlacesTab(model: model)
+        case .general: GeneralTab(model: model)
+        case .manual: ManualTab()
         }
-        // Opens at 760x600 (the size scripts/screenshots.sh captures) and can grow from there.
-        .frame(minWidth: Metrics.windowWidth, idealWidth: Metrics.windowWidth, maxWidth: .infinity,
-               minHeight: Metrics.windowHeight, idealHeight: Metrics.windowHeight, maxHeight: .infinity)
-        .background(WindowAccessor { window in
-            if let window {
-                model.settingsWindow = window
-                window.styleMask.insert(.resizable)
-                window.contentMinSize = NSSize(width: Metrics.windowWidth, height: Metrics.windowHeight)
-            }
-        })
-        .alert("確認してください", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
-            Button("OK") { model.message = nil }
-        } message: { Text(model.message ?? "") }
     }
 }
 
@@ -61,10 +117,6 @@ enum Space {
 enum Metrics {
     static let windowWidth: CGFloat = 760
     static let windowHeight: CGFloat = 600
-    static let numberWidth: CGFloat = 44     // value column before a stepper (right-aligned digits)
-    static let unitWidth: CGFloat = 36       // unit column right after the value
-    static let stepperHeight: CGFloat = 28
-    static let stepperHalfWidth: CGFloat = 30
     static let rssiWidth: CGFloat = 72       // RSSI column in the nearby list
     static let nearbyMinWidth: CGFloat = 330
     static let editorMinWidth: CGFloat = 429
@@ -217,18 +269,21 @@ private struct DeviceEditor: View {
                     Text("接続(iPhone 向け・安定して測れる)").tag(TrackingMode.connect)
                     Text("広告(接続せず、端末が出す電波を受け取るだけ。Apple Watch など向け)").tag(TrackingMode.advertise)
                 }
-                ValueStepper(title: "ロックする電波の強さ", value: thr(\.lockRSSI), range: -100...(-21), step: 1, format: "%ld dBm",
+                RSSIPresetPicker(lock: thr(\.lockRSSI), unlock: thr(\.unlockRSSI))
+                DisclosureGroup(L("詳細(電波の強さを数値で指定)")) {
+                    DBMField(title: "ロック: 弱いほど遠くでロック", value: thr(\.lockRSSI), range: -100...(-21),
                              hint: "これより弱くなると「遠い」。おすすめ -60〜-65 dBm")
-                ValueStepper(title: "解除する電波の強さ", value: thr(\.unlockRSSI), range: -99...(-20), step: 1, format: "%ld dBm",
+                    DBMField(title: "解除", value: thr(\.unlockRSSI), range: -99...(-20),
                              hint: "これより強くなると「近い」。ロックの値より 10 dB 以上強く")
+                }
                 if thr(\.unlockRSSI).wrappedValue <= thr(\.lockRSSI).wrappedValue {
                     Problem("解除の値がロックの値以下です。解除の値を上げてください")
                 }
-                ValueStepper(title: "ロックまでの待ち時間", value: thr(\.lockDelay), range: 0...120, step: 1, format: "%ld 秒",
+                OptionPicker(title: "ロックまでの待ち時間", value: thr(\.lockDelay), options: [2, 3, 5, 8, 10, 15, 30], format: "%ld 秒",
                              hint: "「遠い」がこの時間続いたらロックします")
-                ValueStepper(title: "見失ったとみなす時間", value: thr(\.lostTimeout), range: 5...300, step: 5, format: "%ld 秒",
+                OptionPicker(title: "見失ったとみなす時間", value: thr(\.lostTimeout), options: [5, 10, 15, 20, 30, 60], format: "%ld 秒",
                              hint: "電波が届かないまま、この時間たつと「見えない」")
-                ValueStepper(title: "平均する回数", value: thr(\.smoothing), range: 1...20, step: 1, format: "%ld 回",
+                OptionPicker(title: "平均する回数", value: thr(\.smoothing), options: [1, 2, 3, 4, 6, 8], format: "%ld 回",
                              hint: "直近の測定を平均します。大きいほど安定し、反応は遅くなります")
                 let name = model.settings.devices[index].name
                 Button(Lf("「%@」の登録を削除", name), role: .destructive) { confirmDelete = true }
@@ -342,10 +397,10 @@ private struct GeneralTab: View {
                     Text("自動ロックする(早めにロック・すぐ近くで解除)").tag(PlaceMode.strict)
                 }
                 .hint("「場所」に登録していない場所で使うモード")
-                ValueStepper(title: "「早めにロック」の強さ",
+                OptionPicker(title: "「早めにロック」の強さ",
                              value: Binding(get: { model.settings.strictOffsetDB },
                                             set: { v in model.update { $0.strictOffsetDB = v } }),
-                             range: 0...30, step: 1, format: "%ld dB",
+                             options: [5, 10, 15, 20], format: "%ld dB",
                              hint: "「早めにロック」の場所で、ロックと解除の電波の強さを、この分だけ厳しくします")
                 Picker("離れたとき", selection: Binding(
                     get: { model.settings.awayAction },
@@ -439,107 +494,118 @@ private struct GeneralTab: View {
     }
 }
 
-/// A larger, keyboard-adjustable stepper. The value is the primary element (body, monospaced digits,
-/// fixed right-aligned column) with its unit in secondary next to it; the joined control follows
-/// with "decrease" (chevron.down) on the left and "increase" (chevron.up) on the right.
-private struct ValueStepper<V: Strideable & Comparable>: View where V.Stride: ExpressibleByIntegerLiteral {
+/// Menu picker over a short list of sensible values. A stored value outside the list is added
+/// as an extra item so it still shows. Items carry the unit (read by VoiceOver too).
+private struct OptionPicker<V>: View {
     let title: String
     @Binding var value: V
-    let range: ClosedRange<V>
-    let step: V.Stride
-    /// Localization key such as "%ld dBm"; the localized text minus "%ld" is the unit.
+    let options: [Int]
+    /// Localization key such as "%ld 秒".
     let format: String
     var hint: String? = nil
     let integer: (V) -> Int
-
-    private var canDecrease: Bool { value > range.lowerBound }
-    private var canIncrease: Bool { value < range.upperBound }
-    private func decrease() { if canDecrease { value = max(range.lowerBound, value.advanced(by: -step)) } }
-    private func increase() { if canIncrease { value = min(range.upperBound, value.advanced(by: step)) } }
-    private var unit: String { L(format).replacingOccurrences(of: "%ld", with: "").trimmingCharacters(in: .whitespaces) }
+    let make: (Int) -> V
 
     var body: some View {
-        // A plain centered row: LabeledContent aligns the label to the top of the taller control.
-        HStack(alignment: .center) {
-            Text(L(title))
-            Spacer(minLength: Space.related)
-            HStack(spacing: Space.related) {
-                HStack(alignment: .firstTextBaseline, spacing: Space.tight) {
-                    Text(verbatim: String(integer(value)))
-                        .font(.body.monospacedDigit())
-                        .lineLimit(1)
-                        .frame(width: Metrics.numberWidth, alignment: .trailing)
-                    Text(verbatim: unit)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .frame(width: Metrics.unitWidth, alignment: .leading)
+        let current = integer(value)
+        let items = options.contains(current) ? options : (options + [current]).sorted()
+        Picker(L(title), selection: Binding(get: { integer(value) }, set: { value = make($0) })) {
+            ForEach(items, id: \.self) { Text(verbatim: Lf(format, $0)).tag($0) }
+        }
+        .pickerStyle(.menu)
+        .hint(hint)
+    }
+}
+
+extension OptionPicker where V: BinaryInteger {
+    init(title: String, value: Binding<V>, options: [Int], format: String, hint: String? = nil) {
+        self.init(title: title, value: value, options: options, format: format, hint: hint,
+                  integer: { Int($0) }, make: { V($0) })
+    }
+}
+
+extension OptionPicker where V: BinaryFloatingPoint {
+    init(title: String, value: Binding<V>, options: [Int], format: String, hint: String? = nil) {
+        self.init(title: title, value: value, options: options, format: format, hint: hint,
+                  integer: { Int($0) }, make: { V($0) })
+    }
+}
+
+/// 「ロックする距離」: four big presets that set both thresholds at once.
+private struct RSSIPresetPicker: View {
+    @Binding var lock: Int
+    @Binding var unlock: Int
+
+    private struct Preset: Hashable { let name: String; let lock: Int; let unlock: Int }
+    private static let presets = [
+        Preset(name: "すぐ近く", lock: -55, unlock: -40),
+        Preset(name: "近め", lock: -60, unlock: -45),
+        Preset(name: "ふつう", lock: -65, unlock: -50),
+        Preset(name: "遠め", lock: -72, unlock: -55),
+    ]
+
+    var body: some View {
+        let match = Self.presets.firstIndex { $0.lock == lock && $0.unlock == unlock }
+        VStack(alignment: .leading, spacing: Space.related) {
+            Text(L("ロックする距離"))
+            Picker(L("ロックする距離"), selection: Binding<Int?>(
+                get: { match },
+                set: { i in
+                    guard let i else { return }
+                    let p = Self.presets[i]
+                    // Order the writes so the unlock > lock clamp never fires in between.
+                    if p.lock < lock { lock = p.lock; unlock = p.unlock } else { unlock = p.unlock; lock = p.lock }
+                })) {
+                ForEach(Self.presets.indices, id: \.self) { i in
+                    Text(L(Self.presets[i].name)).tag(Optional(i))
                 }
-                HStack(spacing: 0) {
-                    half("chevron.down", enabled: canDecrease, action: decrease)
-                    Divider().frame(height: Metrics.stepperHeight - 10)
-                    half("chevron.up", enabled: canIncrease, action: increase)
-                }
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .controlColor)))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor)))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
             }
-            .focusable()
-            .onMoveCommand { direction in
-                switch direction {
-                case .up, .right: increase()
-                case .down, .left: decrease()
-                @unknown default: break
-                }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(L(title))
-            .accessibilityValue(Lf(format, integer(value)))
-            .accessibilityHint(hint.map(L) ?? "")
-            .accessibilityAdjustableAction { direction in
-                switch direction {
-                case .increment: increase()
-                case .decrement: decrease()
-                @unknown default: break
-                }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .controlSize(.large)
+            .frame(maxWidth: .infinity)
+            .accessibilityValue(match == nil ? Lf("カスタム(%ld / %ld dBm)", lock, unlock)
+                                             : Lf("%@(%ld / %ld dBm)", L(Self.presets[match!].name), lock, unlock))
+            if match == nil {
+                Text(verbatim: Lf("カスタム(%ld / %ld dBm)", lock, unlock))
+                    .foregroundStyle(.secondary)
             }
         }
-        .help(hint.map(L) ?? "")
     }
+}
 
-    private func half(_ symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
-                .frame(width: Metrics.stepperHalfWidth, height: Metrics.stepperHeight)
-                .contentShape(Rectangle())
+/// Exact dBm entry: a number field plus the system Stepper (one dB per click / arrow key).
+private struct DBMField: View {
+    let title: String
+    @Binding var value: Int
+    let range: ClosedRange<Int>
+    var hint: String? = nil
+
+    private static let formatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .none
+        f.allowsFloats = false
+        return f
+    }()
+
+    var body: some View {
+        LabeledContent(L(title)) {
+            HStack(spacing: Space.tight) {
+                TextField(L(title), value: Binding(get: { value },
+                                                   set: { value = min(max($0, range.lowerBound), range.upperBound) }),
+                          formatter: Self.formatter)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
+                    .font(.body.monospacedDigit())
+                    .frame(width: 64)
+                    .accessibilityValue(Lf("%ld dBm", value))
+                Text(verbatim: "dBm").foregroundStyle(.secondary).accessibilityHidden(true)
+                Stepper(L(title), value: $value, in: range)
+                    .labelsHidden()
+                    .accessibilityValue(Lf("%ld dBm", value))
+            }
         }
-        .buttonStyle(StepperHalfStyle())
-        .disabled(!enabled)
-        // The pair is reached as one adjustable element (arrow keys / VoiceOver adjust), not per half.
-        .focusable(false)
-        .accessibilityHidden(true)
-    }
-}
-
-extension ValueStepper where V: BinaryInteger {
-    init(title: String, value: Binding<V>, range: ClosedRange<V>, step: V.Stride, format: String, hint: String? = nil) {
-        self.init(title: title, value: value, range: range, step: step, format: format, hint: hint, integer: { Int($0) })
-    }
-}
-
-extension ValueStepper where V: BinaryFloatingPoint {
-    init(title: String, value: Binding<V>, range: ClosedRange<V>, step: V.Stride, format: String, hint: String? = nil) {
-        self.init(title: title, value: value, range: range, step: step, format: format, hint: hint, integer: { Int($0) })
-    }
-}
-
-/// Plain segment that darkens while pressed and dims when disabled, like a native stepper half.
-private struct StepperHalfStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            // Secondary to the value; disabled uses the system disabled-text color (works in light and dark).
-            .foregroundStyle(isEnabled ? Color.secondary : Color(nsColor: .disabledControlTextColor))
-            .background(configuration.isPressed ? Color.primary.opacity(0.12) : Color.clear)
+        .hint(hint)
     }
 }

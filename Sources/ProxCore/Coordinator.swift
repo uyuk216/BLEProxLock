@@ -65,11 +65,28 @@ public struct DeviceStatus {
     public let presence: Presence
 }
 
+/// Why auto-lock is paused for a while.
+public enum AutoLockSuppressionReason: Equatable {
+    /// The user unlocked by hand (Coordinator.manualUnlockSuppression).
+    case manualUnlock
+    /// suppressAutoLock(until:) called from outside.
+    case requested
+}
+
+public struct AutoLockSuppression: Equatable {
+    public let reason: AutoLockSuppressionReason
+    public let until: Date
+    /// Seconds left at the time the status was taken (> 0).
+    public let remaining: TimeInterval
+}
+
 public struct CoordinatorStatus {
     public let devices: [DeviceStatus]
     public let placeMode: PlaceMode
     public let routerMAC: String?
     public let warning: CoordinatorWarning?
+    /// Non-nil while auto-lock is paused by a time-limited suppression.
+    public let suppression: AutoLockSuppression?
 }
 
 /// Call tick, signal samples and the note*/begin* methods on the same serial execution context.
@@ -141,6 +158,7 @@ public final class Coordinator {
     private var awayHandled = false
     private var trackers: [String: DeviceTracker] = [:]
     private var suppressUntil: Date = .distantPast
+    private var suppressReason: AutoLockSuppressionReason = .requested
     private var sourceWasAvailable: Bool
     private var graceStartedAt: [String: Date] = [:]
 
@@ -218,6 +236,11 @@ public final class Coordinator {
     }
 
     public func suppressAutoLock(until: Date) {
+        suppressAutoLock(until: until, reason: .requested)
+    }
+
+    private func suppressAutoLock(until: Date, reason: AutoLockSuppressionReason) {
+        if until > suppressUntil { suppressReason = reason }
         suppressUntil = max(suppressUntil, until)
     }
 
@@ -404,7 +427,9 @@ public final class Coordinator {
         let devices = snaps.map { snap in
             DeviceStatus(id: snap.id, role: snap.role, rssi: trackers[snap.id]?.latestRSSI, presence: snap.presence)
         }
-        return CoordinatorStatus(devices: devices, placeMode: mode, routerMAC: mac, warning: warning)
+        let left = suppressUntil.timeIntervalSince(now)
+        let suppression = left > 0 ? AutoLockSuppression(reason: suppressReason, until: suppressUntil, remaining: left) : nil
+        return CoordinatorStatus(devices: devices, placeMode: mode, routerMAC: mac, warning: warning, suppression: suppression)
     }
 
     private func clearWarning(_ cases: CoordinatorWarning...) {
@@ -456,7 +481,7 @@ public final class Coordinator {
             if !byCoordinator {
                 // Manual unlock: pause, then restart observation so stale "away" state from
                 // before the unlock cannot re-lock; devices must be seen near again first.
-                suppressAutoLock(until: now.addingTimeInterval(Self.manualUnlockSuppression))
+                suppressAutoLock(until: now.addingTimeInterval(Self.manualUnlockSuppression), reason: .manualUnlock)
                 resetTrackers(at: now)
                 autoLockArmed = false
                 absenceSinceLastPresent = false

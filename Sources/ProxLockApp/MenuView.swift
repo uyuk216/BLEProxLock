@@ -23,6 +23,9 @@ func autoLockStatus(_ model: AppModel) -> MenuStatus {
     if !model.autoLockActive {
         return MenuStatus(text: L("自動ロック: 停止中 — 一時的に判定から外し中"), symbol: "pause.circle")
     }
+    if !model.screenLocked, model.manualPauseRemaining() != nil {
+        return MenuStatus(text: L("自動ロック: 一時停止中"), symbol: "pause.circle")
+    }
     return MenuStatus(text: L("自動ロック: 稼働中"), symbol: "iphone.radiowaves.left.and.right")
 }
 
@@ -30,6 +33,9 @@ func autoLockStatus(_ model: AppModel) -> MenuStatus {
 func menuDetail(_ model: AppModel) -> String? {
     guard model.autoLockActive, !model.warnings.contains(.bluetooth) else { return nil }
     let pauseOnly = model.settings.awayAction == .pauseOnly
+    if !model.screenLocked, let left = model.manualPauseRemaining() {
+        return Lf("手動で解除したため、あと %ld 秒は自動ロックしません", left)
+    }
     if model.screenLocked {
         if model.settings.nearAction == .playOnly { return nil }
         return model.passwordRegistered ? L("端末が近づくと解除します") : L("パスワード未登録のため自動解除しません")
