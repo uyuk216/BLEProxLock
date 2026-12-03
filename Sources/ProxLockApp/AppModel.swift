@@ -209,6 +209,7 @@ final class AppModel: ObservableObject {
         // Launch is a fresh observation window: no lock during grace, router refreshed first.
         queue.sync { [coordinator] in coordinator.beginObservationWindow() }
         startTimers()
+        scheduleAccessibilityRecheckAfterBoot()
         // Developer hook for scripts/screenshots.sh: open Settings on a tab at launch.
         if let name = ProcessInfo.processInfo.environment["BLEPROXLOCK_SCREENSHOT_TAB"] {
             let tab: SettingsTab? = ["devices": .devices, "places": .places, "general": .general, "manual": .manual][name]
@@ -449,6 +450,23 @@ final class AppModel: ObservableObject {
         ownedSettingsWindow?.makeKeyAndOrderFront(nil)
     }
     private var ownedSettingsWindow: NSWindow?
+
+    /// Measured: launched as a login item right after boot, AXIsProcessTrusted() stayed false for the
+    /// whole life of the process although Accessibility was granted; a fresh process saw true.
+/// Bluetooth was likewise reported unavailable until the relaunch.
+    /// So relaunch once per boot if trust is still missing shortly after startup.
+    private func scheduleAccessibilityRecheckAfterBoot() {
+        guard ProcessInfo.processInfo.systemUptime < 600 else { return }
+        let bootTime = Date().addingTimeInterval(-ProcessInfo.processInfo.systemUptime)
+        let key = "AXRelaunchBootTime"
+        if let done = UserDefaults.standard.object(forKey: key) as? Date, abs(done.timeIntervalSince(bootTime)) < 60 { return }
+        // Bluetooth showed the same pattern (unavailable for 30 min after boot until a relaunch).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+            guard let self, !AXIsProcessTrusted() || !self.scanner.isAvailable else { return }
+            UserDefaults.standard.set(bootTime, forKey: key)
+            relaunchApp()
+        }
+    }
 
     /// Carries out a warning's fix (opens System Settings or a Settings tab).
     func perform(_ fix: AppWarning.Fix) {

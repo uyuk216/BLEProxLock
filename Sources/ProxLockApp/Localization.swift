@@ -58,7 +58,7 @@ func relaunchApp() {
     let task = Process()
     task.executableURL = URL(fileURLWithPath: "/bin/sh")
     // $0 is the bundle path; the delay lets this instance exit before the new one starts.
-    task.arguments = ["-c", "sleep 1; /usr/bin/open -n \"$0\"", Bundle.main.bundlePath]
+    task.arguments = ["-c", "sleep 2; /usr/bin/open -n \"$0\"", Bundle.main.bundlePath]
     try? task.run()
     NSApp.terminate(nil)
 }
