@@ -116,7 +116,7 @@
 "%ld 回" = "%ld";
 "直近の測定を平均します。大きいほど安定し、反応は遅くなります" = "Averages recent readings. Higher is steadier but slower to react";
 "「%@」の登録を削除" = "Remove “%@”";
-"項目にポインタを置くと説明が出ます。詳しくは「説明書」タブへ。" = "Hover over an item to see its description. See the User Guide tab for details.";
+"各項目の意味は「説明書」タブにあります。" = "Each setting is explained in the Manual tab.";
 "この端末が離れるとロックします" = "Locks when this device is away";
 "「グループ」の端末がすべて離れるとロックします" = "Locks when every Group device is away";
 "ロックの判断に使いません" = "Not used to decide locking";

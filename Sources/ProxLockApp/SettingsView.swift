@@ -297,7 +297,7 @@ private struct DeviceEditor: View {
             } header: {
                 Text(model.settings.devices[index].name)
             } footer: {
-                Text("項目にポインタを置くと説明が出ます。詳しくは「説明書」タブへ。")
+                Text("各項目の意味は「説明書」タブにあります。")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -543,6 +543,14 @@ private struct RSSIPresetPicker: View {
     ]
 
     @State private var customChosen = false
+
+    private func choose(_ i: Int) {
+        guard i != Self.customTag else { customChosen = true; return }
+        customChosen = false
+        let p = Self.presets[i]
+        // Order the writes so the unlock > lock clamp never fires in between.
+        if p.lock < lock { lock = p.lock; unlock = p.unlock } else { unlock = p.unlock; lock = p.lock }
+    }
     private static let customTag = -1
 
     var body: some View {
@@ -551,15 +559,10 @@ private struct RSSIPresetPicker: View {
         let isCustom = customChosen || match == nil
         VStack(alignment: .leading, spacing: Space.related) {
             Text(L("ロックする距離"))
+            // The standard segmented control, at the largest system size available.
             Picker(L("ロックする距離"), selection: Binding<Int>(
                 get: { isCustom ? Self.customTag : match! },
-                set: { i in
-                    guard i != Self.customTag else { customChosen = true; return }
-                    customChosen = false
-                    let p = Self.presets[i]
-                    // Order the writes so the unlock > lock clamp never fires in between.
-                    if p.lock < lock { lock = p.lock; unlock = p.unlock } else { unlock = p.unlock; lock = p.lock }
-                })) {
+                set: { choose($0) })) {
                 ForEach(Self.presets.indices, id: \.self) { i in
                     Text(L(Self.presets[i].name)).tag(i)
                 }
@@ -567,10 +570,11 @@ private struct RSSIPresetPicker: View {
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .controlSize(.large)
+            .modifier(LargestControlSize())
             .frame(maxWidth: .infinity)
-            .accessibilityValue(isCustom ? Lf("カスタム(%ld / %ld dBm)", lock, unlock)
-                                         : Lf("%@(%ld / %ld dBm)", L(Self.presets[match!].name), lock, unlock))
+            Text(verbatim: isCustom ? Lf("カスタム(%ld / %ld dBm)", lock, unlock)
+                                    : Lf("%@(%ld / %ld dBm)", L(Self.presets[match!].name), lock, unlock))
+                .foregroundStyle(.secondary)
             if isCustom {
                 DBMField(title: "ロック: 弱いほど遠くでロック", value: $lock, range: -100...(-21),
                          hint: "これより弱くなると「遠い」。おすすめ -60〜-65 dBm")
@@ -605,14 +609,25 @@ private struct DBMField: View {
                     .textFieldStyle(.roundedBorder)
                     .multilineTextAlignment(.trailing)
                     .font(.body.monospacedDigit())
-                    .frame(width: 64)
+                    .controlSize(.large)
+                    .frame(width: 72)
                     .accessibilityValue(Lf("%ld dBm", value))
                 Text(verbatim: "dBm").foregroundStyle(.secondary).accessibilityHidden(true)
+                // The system stepper ignores control size; scale the same control up so it is easy to hit.
                 Stepper(L(title), value: $value, in: range)
                     .labelsHidden()
+                    .scaleEffect(1.6)
+                    .frame(width: 26, height: 36)
                     .accessibilityValue(Lf("%ld dBm", value))
             }
         }
         .hint(hint)
+    }
+}
+
+/// The largest standard control size the system offers (extraLarge exists from macOS 14).
+private struct LargestControlSize: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 14, *) { content.controlSize(.extraLarge) } else { content.controlSize(.large) }
     }
 }

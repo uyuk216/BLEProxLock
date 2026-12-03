@@ -116,7 +116,7 @@
 "%ld 回" = "%ld";
 "直近の測定を平均します。大きいほど安定し、反応は遅くなります" = "Fait la moyenne des dernières mesures. Plus c’est élevé, plus c’est stable mais lent";
 "「%@」の登録を削除" = "Supprimer « %@ »";
-"項目にポインタを置くと説明が出ます。詳しくは「説明書」タブへ。" = "Placez le pointeur sur un élément pour afficher sa description. Détails dans l’onglet Guide.";
+"各項目の意味は「説明書」タブにあります。" = "Chaque réglage est expliqué dans l’onglet Manuel.";
 "この端末が離れるとロックします" = "Verrouille quand cet appareil s’éloigne";
 "「グループ」の端末がすべて離れるとロックします" = "Verrouille quand tous les appareils du Groupe s’éloignent";
 "ロックの判断に使いません" = "N’intervient pas dans le verrouillage";

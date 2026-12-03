@@ -5,8 +5,9 @@ struct ProxLockApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        // The real Settings window is an AppKit window owned by AppModel (see openSettings).
-        Settings { EmptyView() }
+        // An App needs one scene. The real Settings window is an AppKit window owned by AppModel
+        // (see openSettings); a hidden extra keeps SwiftUI from restoring an empty "Settings" window.
+        MenuBarExtra("BLEProxLock", systemImage: "circle", isInserted: .constant(false)) { EmptyView() }
     }
 }
 

@@ -460,7 +460,13 @@ final class AppModel: ObservableObject {
             window.collectionBehavior = [.fullScreenNone]
             window.standardWindowButton(.zoomButton)?.isEnabled = false
             window.isReleasedWhenClosed = false
-            window.center()
+            // Open on the main display (the one with the menu bar), centered there.
+            if let screen = NSScreen.screens.first {
+                let f = screen.visibleFrame, size = window.frame.size
+                window.setFrameOrigin(NSPoint(x: f.midX - size.width / 2, y: f.midY - size.height / 2))
+            } else {
+                window.center()
+            }
             ownedSettingsWindow = window
             settingsWindow = window
         }
