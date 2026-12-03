@@ -59,7 +59,7 @@ struct PublishedStatus: Equatable {
     }
 }
 
-enum SettingsTab: Hashable { case devices, places, general, manual }
+enum SettingsTab: String, Hashable, CaseIterable { case devices, places, general, manual }
 
 /// A problem shown in the menu: what is wrong, how to fix it, and the place that fixes it.
 struct AppWarning: Hashable {

@@ -23,7 +23,8 @@ final class SettingsTabViewController: NSTabViewController {
             let item = NSTabViewItem(viewController: host)
             item.label = Self.title(tab)
             item.image = NSImage(systemSymbolName: Self.symbol(tab), accessibilityDescription: Self.title(tab))
-            item.identifier = tab
+            // NSToolbar requires string identifiers (a Swift enum here threw when the window opened).
+            item.identifier = tab.rawValue
             addTabViewItem(item)
         }
     }
@@ -75,8 +76,8 @@ final class SettingsTabViewController: NSTabViewController {
 
     override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         super.tabView(tabView, didSelect: tabViewItem)
-        if let tab = tabViewItem?.identifier as? SettingsTab, model.settingsTab != tab { model.settingsTab = tab }
-        if let tab = tabViewItem?.identifier as? SettingsTab { view.window?.title = Self.title(tab) }
+        if let tab = (tabViewItem?.identifier as? String).flatMap(SettingsTab.init(rawValue:)), model.settingsTab != tab { model.settingsTab = tab }
+        if let tab = (tabViewItem?.identifier as? String).flatMap(SettingsTab.init(rawValue:)) { view.window?.title = Self.title(tab) }
     }
 }
 
