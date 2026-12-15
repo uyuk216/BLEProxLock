@@ -5,6 +5,7 @@ final class CoordinatorTests: XCTestCase {
     private final class FakeSignalSource: SignalSource {
         var isAvailable = true
         var onSample: ((String, Int, Date) -> Void)?
+        var onLinkChange: ((String, Bool, Date) -> Void)?
     }
 
     private final class FakeScreen: ScreenControlling {
@@ -958,8 +959,9 @@ extension CoordinatorTests {
         XCTAssertNotNil(pending)
         XCTAssertEqual(f.screen.unlockCalls, 0)     // typing has not run yet
         for _ in 0..<5 { f.advance(1); f.sample(-30); c.tick() }
-        XCTAssertEqual(f.passwords.reads, 1)        // still one attempt
+        XCTAssertEqual(f.passwords.reads, 0)        // read happens inside the off-queue work
         pending?(); pending = nil
+        XCTAssertEqual(f.passwords.reads, 1)        // still one attempt
         XCTAssertEqual(f.screen.unlockCalls, 1)
         c.tick()                                    // unlock attributed to the coordinator
         f.sample(-80); f.advance(6); c.tick()
@@ -1040,5 +1042,73 @@ extension CoordinatorTests {
         c.noteWillSleep(); f.advance(30); c.noteDidWake()
         XCTAssertEqual(resets, ["wake"])
         XCTAssertNil(c.status().devices.first?.rssi)
+    }
+
+    // MARK: disconnect grace
+
+    private func graceFixture() -> (Fixture, Coordinator, [(String, Bool, TimeInterval?)]) {
+        let f = Fixture()
+        f.settings.devices = [DeviceConfig(id: "phone", name: "phone", role: .required, tracking: .connect,
+                                           thresholds: DeviceThresholds(lockRSSI: -80, unlockRSSI: -60,
+                                                                        lockDelay: 5, lostTimeout: 5, smoothing: 1))]
+        let c = f.makeCoordinator()
+        return (f, c, [])
+    }
+
+    func test_linkDropWhileNear_doesNotLockWithinGrace_thenLocks() {
+        let (f, c, _) = graceFixture()
+        var events: [(String, Bool, TimeInterval?)] = []
+        c.onLinkChange = { events.append(($0, $1, $2)) }
+        f.advance(6) // past launch grace (lostTimeout 5 s)
+        f.sample(-39); c.tick()
+        f.source.onLinkChange?("phone", false, f.now)
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events.first?.1, false)
+        XCTAssertEqual(events.first?.2, 30)
+        for _ in 0..<29 { f.advance(1); c.tick() }
+        XCTAssertEqual(f.screen.lockCalls, 0)
+        XCTAssertEqual(c.status().devices.first?.presence, .near)
+        f.advance(2); c.tick()
+        XCTAssertEqual(f.screen.lockCalls, 1)
+    }
+
+    func test_linkDropWhileNear_reconnectResumesSamples_noLock() {
+        let (f, c, _) = graceFixture()
+        f.advance(6)
+        f.sample(-39); c.tick()
+        f.source.onLinkChange?("phone", false, f.now)
+        for _ in 0..<10 { f.advance(1); c.tick() }
+        f.source.onLinkChange?("phone", true, f.now)
+        for _ in 0..<20 { f.advance(1); f.sample(-40); c.tick() }
+        XCTAssertEqual(f.screen.lockCalls, 0)
+    }
+
+    func test_linkDropWhileWeak_locksAfterLostTimeout() {
+        let (f, c, _) = graceFixture()
+        f.advance(6)
+        f.sample(-79); c.tick()
+        f.sample(-85); c.tick()    // weak (<= lock threshold) before the drop
+        var grace: TimeInterval? = -1
+        c.onLinkChange = { _, _, g in grace = g }
+        f.source.onLinkChange?("phone", false, f.now)
+        XCTAssertNil(grace)
+        f.advance(5.5); c.tick()
+        XCTAssertEqual(f.screen.lockCalls, 1)
+    }
+
+    func test_passwordReadRunsInsideUnlockWork() {
+        let f = Fixture()
+        var pending: [() -> Void] = []
+        let c = Coordinator(settings: f.settings, source: f.source, screen: f.screen, router: f.router,
+                            passwords: f.passwords, clock: { f.now },
+                            performUnlock: { work, completion in pending.append { completion(work()) } })
+        c.sleepGapThreshold = .greatestFiniteMagnitude
+        f.lockViaCoordinator(c)
+        f.sample(-30); c.tick()
+        XCTAssertEqual(f.passwords.reads, 0) // not read on the coordinator context
+        XCTAssertEqual(pending.count, 1)
+        pending.removeFirst()()
+        XCTAssertEqual(f.passwords.reads, 1)
+        XCTAssertEqual(f.screen.unlockCalls, 1)
     }
 }

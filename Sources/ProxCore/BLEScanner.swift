@@ -152,6 +152,7 @@ public final class BLEScanner: NSObject, SignalSource {
     private let lock = NSLock()
     private var available = false
     private var sampleHandler: ((String, Int, Date) -> Void)?
+    private var linkHandler: ((String, Bool, Date) -> Void)?
     private let clock: () -> Date
     private var central: CBCentralManager!
 
@@ -189,6 +190,19 @@ public final class BLEScanner: NSObject, SignalSource {
             lock.lock()
             defer { lock.unlock() }
             sampleHandler = newValue
+        }
+    }
+
+    public var onLinkChange: ((String, Bool, Date) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return linkHandler
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            linkHandler = newValue
         }
     }
 
@@ -387,6 +401,12 @@ public final class BLEScanner: NSObject, SignalSource {
         handler?(id, rssi, clock())
     }
 
+    private func emitLink(_ id: UUID, up: Bool) {
+        guard let config = devices[id], config.tracking == .connect else { return }
+        let handler = onLinkChange
+        handler?(config.id, up, clock())
+    }
+
     private func stopTracking() {
         readTimer?.cancel()
         readTimer = nil
@@ -478,6 +498,7 @@ extension BLEScanner: CBCentralManagerDelegate, CBPeripheralDelegate {
         connectedSince[id] = clock()
         retries.removeValue(forKey: id)?.work.cancel()
         peripheral.delegate = self
+        emitLink(id, up: true)
         peripheral.readRSSI()
         refreshReadTimer()
         refreshScan()
@@ -523,7 +544,7 @@ extension BLEScanner: CBCentralManagerDelegate, CBPeripheralDelegate {
                 backoffs[id, default: ReconnectPolicy()].notePeerDisconnect(
                     connectedFor: clock().timeIntervalSince(since))
             }
-            connected.remove(id)
+            if connected.remove(id) != nil { emitLink(id, up: false) }
             connecting.remove(id)
             connectWatchdogs.removeValue(forKey: id)?.cancel()
             if cancel {

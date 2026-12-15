@@ -23,9 +23,19 @@ public struct HelperPasswordStore: PasswordStore {
         public static let rejected: Int32 = 77
     }
 
-    private let run: KeyHelperRunner
+    /// Seconds a single helper run may take before it is killed and treated as inaccessible.
+    public static let processTimeout: TimeInterval = 8
+    /// Delay before the single retry of a failed (inaccessible / timed out) read.
+    public static let retryDelay: TimeInterval = 1
 
-    public init(run: @escaping KeyHelperRunner) { self.run = run }
+    private let run: KeyHelperRunner
+    private let sleep: (TimeInterval) -> Void
+
+    public init(run: @escaping KeyHelperRunner,
+                sleep: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }) {
+        self.run = run
+        self.sleep = sleep
+    }
 
     /// Uses the helper bundled with the running app.
     public init(helperURL: URL = HelperPasswordStore.bundledHelperURL) {
@@ -36,7 +46,16 @@ public struct HelperPasswordStore: PasswordStore {
         Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/bleproxlock-keyhelper")
     }
 
+    /// Blocking (up to ~2 x processTimeout + retryDelay): call off the Coordinator queue.
+    /// An inaccessible / timed-out read is retried once after `retryDelay`.
     public func load() -> PasswordLoad {
+        let first = loadOnce()
+        guard first == .inaccessible else { return first }
+        sleep(Self.retryDelay)
+        return loadOnce()
+    }
+
+    private func loadOnce() -> PasswordLoad {
         let r = run(["get"], nil)
         switch r.status {
         case ExitCode.ok:
@@ -65,7 +84,8 @@ public struct HelperPasswordStore: PasswordStore {
 
     /// Runs the helper with one end of a socketpair as its stdin and stdout. The helper verifies the
     /// socket creator's audit token (this process), so it refuses callers other than the signed app.
-    static func runProcess(_ url: URL, args: [String], input: Data?) -> KeyHelperResult {
+    static func runProcess(_ url: URL, args: [String], input: Data?,
+                           timeout: TimeInterval = processTimeout) -> KeyHelperResult {
         var fds: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { return KeyHelperResult(status: -1, output: Data()) }
         let mine = fds[0], theirs = fds[1]
@@ -97,11 +117,24 @@ public struct HelperPasswordStore: PasswordStore {
         shutdown(mine, SHUT_WR)
         var output = Data()
         var buf = [UInt8](repeating: 0, count: 4096)
+        let deadline = Date().addingTimeInterval(timeout)
+        var timedOut = false
         while true {
+            let left = deadline.timeIntervalSinceNow
+            if left <= 0 { timedOut = true; break }
+            var pfd = pollfd(fd: mine, events: Int16(POLLIN), revents: 0)
+            let pr = poll(&pfd, 1, Int32(min(left, 1) * 1000) + 1)
+            if pr < 0 { if errno == EINTR { continue }; break }
+            if pr == 0 { continue }
             let n = Darwin.read(mine, &buf, buf.count)
             if n > 0 { output.append(buf, count: n) } else if n < 0 && errno == EINTR { continue } else { break }
         }
         close(mine)
+        if timedOut {
+            process.terminate()
+            process.waitUntilExit()
+            return KeyHelperResult(status: -1, output: Data())
+        }
         process.waitUntilExit()
         let status = process.terminationReason == .exit ? process.terminationStatus : -1
         return KeyHelperResult(status: status, output: status == 0 ? output : Data())

@@ -6,12 +6,53 @@ final class HelperPasswordStoreTests: XCTestCase {
     private final class FakeRunner {
         var calls: [(args: [String], input: Data?)] = []
         var result = KeyHelperResult(status: 0, output: Data())
-        var run: KeyHelperRunner { { args, input in self.calls.append((args, input)); return self.result } }
+        /// Consumed first, one per call, before falling back to `result`.
+        var queued: [KeyHelperResult] = []
+        var run: KeyHelperRunner { { args, input in
+            self.calls.append((args, input))
+            return self.queued.isEmpty ? self.result : self.queued.removeFirst()
+        } }
+    }
+
+    private func store(_ f: FakeRunner, sleeps: UnsafeMutablePointer<[TimeInterval]>? = nil) -> HelperPasswordStore {
+        HelperPasswordStore(run: f.run, sleep: { sleeps?.pointee.append($0) })
+    }
+
+    func testLoad_retriesOnceAfterInaccessible_thenSucceeds() {
+        let f = FakeRunner()
+        var sleeps: [TimeInterval] = []
+        f.queued = [KeyHelperResult(status: 2, output: Data()),
+                    KeyHelperResult(status: 0, output: Data("test-only-password".utf8))]
+        XCTAssertEqual(store(f, sleeps: &sleeps).load(), .found("test-only-password"))
+        XCTAssertEqual(f.calls.count, 2)
+        XCTAssertEqual(sleeps, [HelperPasswordStore.retryDelay])
+        XCTAssertGreaterThanOrEqual(HelperPasswordStore.retryDelay, 1)
+        XCTAssertGreaterThanOrEqual(HelperPasswordStore.processTimeout, 5)
+    }
+
+    func testLoad_retriesTimeoutOnce_thenReportsInaccessible() {
+        let f = FakeRunner()
+        var sleeps: [TimeInterval] = []
+        f.result = KeyHelperResult(status: -1, output: Data()) // runProcess timeout/failure
+        XCTAssertEqual(store(f, sleeps: &sleeps).load(), .inaccessible)
+        XCTAssertEqual(f.calls.count, 2)
+        XCTAssertEqual(sleeps.count, 1)
+    }
+
+    func testLoad_noRetryForFoundOrNotFound() {
+        let f = FakeRunner()
+        var sleeps: [TimeInterval] = []
+        f.result = KeyHelperResult(status: 1, output: Data())
+        XCTAssertEqual(store(f, sleeps: &sleeps).load(), .notFound)
+        f.result = KeyHelperResult(status: 0, output: Data("x".utf8))
+        XCTAssertEqual(store(f, sleeps: &sleeps).load(), .found("x"))
+        XCTAssertEqual(f.calls.count, 2)
+        XCTAssertTrue(sleeps.isEmpty)
     }
 
     func testLoad_mapsExitCodes() {
         let f = FakeRunner()
-        let s = HelperPasswordStore(run: f.run)
+        let s = HelperPasswordStore(run: f.run, sleep: { _ in })
         f.result = KeyHelperResult(status: 0, output: Data("test-only-password".utf8))
         XCTAssertEqual(s.load(), .found("test-only-password"))
         f.result = KeyHelperResult(status: 1, output: Data())
@@ -25,7 +66,7 @@ final class HelperPasswordStoreTests: XCTestCase {
 
     func testLoad_emptyOrInvalidOutputIsInaccessible() {
         let f = FakeRunner()
-        let s = HelperPasswordStore(run: f.run)
+        let s = HelperPasswordStore(run: f.run, sleep: { _ in })
         f.result = KeyHelperResult(status: 0, output: Data())
         XCTAssertEqual(s.load(), .inaccessible)
         f.result = KeyHelperResult(status: 0, output: Data([0xff, 0xfe]))

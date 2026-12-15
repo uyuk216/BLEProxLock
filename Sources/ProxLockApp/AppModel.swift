@@ -103,6 +103,14 @@ private final class QueueHoppingSource: SignalSource {
             scanner.onSample = { id, rssi, at in queue.async { handler(id, rssi, at) } }
         }
     }
+    var onLinkChange: ((String, Bool, Date) -> Void)? {
+        get { nil }
+        set {
+            guard let handler = newValue else { scanner.onLinkChange = nil; return }
+            let queue = self.queue
+            scanner.onLinkChange = { id, up, at in queue.async { handler(id, up, at) } }
+        }
+    }
 }
 
 final class AppModel: ObservableObject {
@@ -227,6 +235,16 @@ final class AppModel: ObservableObject {
         // Launch is a fresh observation window: no lock during grace, router refreshed first.
         queue.sync { [coordinator] in
             coordinator.onTrackersReset = { [weak self] reason in self?.diag("trackers reset: \(reason)") }
+            coordinator.onLinkChange = { [weak self] id, up, grace in
+                let tag = DiagnosticLog.shortHash(id)
+                if up {
+                    self?.diag("\(tag) link up")
+                } else if let grace {
+                    self?.diag("\(tag) link down (grace \(Int(grace))s)")
+                } else {
+                    self?.diag("\(tag) link down (no grace, weak)")
+                }
+            }
             coordinator.beginObservationWindow()
         }
         startTimers()

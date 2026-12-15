@@ -46,6 +46,12 @@ public final class DeviceTracker {
     private var currentPresence: Presence = .unknown
     private var belowLockSince: Date?
     private var averageHistory: [(at: Date, value: Double)] = []
+    /// Set when a connect-mode link dropped while the device was near; cleared by the next sample.
+    private var linkDownGrace: TimeInterval?
+
+    /// Minimum time without samples before a device that was near when its link dropped counts
+    /// as lost (iPhones drop and re-pair links, removing the IRK, for ~10 s at a time).
+    public static let disconnectGrace: TimeInterval = 30
 
     public init(thresholds: DeviceThresholds) {
         self.thresholds = thresholds
@@ -59,9 +65,32 @@ public final class DeviceTracker {
         currentPresence = .unknown
         belowLockSince = nil
         averageHistory.removeAll()
+        linkDownGrace = nil
+    }
+
+    /// The connection link dropped (any reason) and a reconnect is pending. If the smoothed RSSI
+    /// was above the lock threshold, the lost timeout is extended to
+    /// max(lostTimeout, disconnectGrace) until samples resume. Returns the grace in seconds, or
+    /// nil when the device was already weak (normal lostTimeout applies).
+    @discardableResult
+    public func noteLinkDown(strictOffsetDB: Int = 0) -> TimeInterval? {
+        guard !samples.isEmpty else { linkDownGrace = nil; return nil }
+        let lockThreshold = Double(thresholds.lockRSSI + strictOffsetDB)
+        guard average > lockThreshold else { linkDownGrace = nil; return nil }
+        let grace = max(thresholds.lostTimeout, Self.disconnectGrace)
+        linkDownGrace = grace
+        return grace
+    }
+
+    /// True while a link-down grace extends the lost timeout.
+    public var disconnectGraceActive: Bool { linkDownGrace != nil }
+
+    private var average: Double {
+        Double(samples.reduce(0) { $0 + $1.rssi }) / Double(max(1, samples.count))
     }
 
     public func ingest(rssi: Int, at: Date) {
+        linkDownGrace = nil
         samples.append(Sample(rssi: rssi, at: at))
         let count = max(1, thresholds.smoothing)
         if samples.count > count {
@@ -85,7 +114,8 @@ public final class DeviceTracker {
     /// thresholds stay `.unknown`.
     public func presence(at: Date, strictOffsetDB: Int, screenLocked: Bool = false) -> Presence {
         guard let latest = samples.last else { return .unknown }
-        guard at.timeIntervalSince(latest.at) <= thresholds.lostTimeout else {
+        let lostTimeout = linkDownGrace ?? thresholds.lostTimeout
+        guard at.timeIntervalSince(latest.at) <= lostTimeout else {
             currentPresence = .away
             belowLockSince = nil
             return currentPresence

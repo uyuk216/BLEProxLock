@@ -3,6 +3,15 @@ import Foundation
 public protocol SignalSource {
     var isAvailable: Bool { get }
     var onSample: ((String, Int, Date) -> Void)? { get set }
+    /// Connect-mode link state changes: (device id, link up, time). Optional.
+    var onLinkChange: ((String, Bool, Date) -> Void)? { get set }
+}
+
+public extension SignalSource {
+    var onLinkChange: ((String, Bool, Date) -> Void)? {
+        get { nil }
+        set {}
+    }
 }
 
 /// Result of an unlock request that did not throw.
@@ -106,6 +115,10 @@ public final class Coordinator {
     /// Called (same serial context) whenever tracker state is discarded, with a short reason
     /// such as "wake" or "manual-unlock". Diagnostics only; never carries secrets.
     public var onTrackersReset: ((String) -> Void)?
+    /// Called (same serial context) when a device's connection link goes down or up. For a
+    /// drop, `grace` is the extended lost timeout in seconds, or nil when the device was weak.
+    /// Diagnostics only; the id is the configured device id (hash it before logging).
+    public var onLinkChange: ((_ id: String, _ up: Bool, _ grace: TimeInterval?) -> Void)?
 
     public static let attemptCooldown: TimeInterval = 10
     public static let maxLockAttempts = 3
@@ -217,6 +230,9 @@ public final class Coordinator {
         self.source.onSample = { [weak self] id, rssi, at in
             self?.trackers[id]?.ingest(rssi: rssi, at: at)
         }
+        self.source.onLinkChange = { [weak self] id, up, _ in
+            self?.noteLink(id: id, up: up)
+        }
     }
 
     /// Swap settings in place. Keeps suppression, retry state, router cache and the ignored set.
@@ -240,6 +256,18 @@ public final class Coordinator {
         trackers = kept
         graceStartedAt = graces
         settings = new
+    }
+
+    /// A connect-mode device's link went down (reconnect pending) or came back up.
+    /// Same serial context as tick.
+    public func noteLink(id: String, up: Bool) {
+        guard let tracker = trackers[id] else { return }
+        if up {
+            onLinkChange?(id, true, nil)
+        } else {
+            let grace = tracker.noteLinkDown(strictOffsetDB: currentMode(at: clock()).offset)
+            onLinkChange?(id, false, grace)
+        }
     }
 
     public func suppressAutoLock(until: Date) {
@@ -660,32 +688,43 @@ public final class Coordinator {
               !(settings.neverUnlockManualLocks && current.manualOrigin),
               current.unlockAttemptAt == nil,
               now >= current.unlockRetryAfter else { return }
-        let password: String
-        switch passwords.load() {
-        case .found(let p):
-            password = p
-            clearWarning(.passwordUnavailable)
-        case .notFound:
-            return
-        case .inaccessible:
-            warning = .passwordUnavailable
-            current.unlockRetryAfter = now.addingTimeInterval(Self.attemptCooldown)
-            episode = current
-            return
-        }
         // Provisional: an unlock observed later is attributed to this attempt.
         current.unlockAttemptAt = now
         episode = current
         unlockInFlight = true
         let screen = self.screen
-        performUnlock({ Result { try screen.unlock(password: password) } }) { [weak self] result in
+        let passwords = self.passwords
+        // The password read (key helper process, may take seconds) runs inside `work`, i.e. on
+        // the typing queue, never on the Coordinator's queue.
+        performUnlock({
+            switch passwords.load() {
+            case .found(let password):
+                return Result { try screen.unlock(password: password) }
+            case .notFound:
+                return .failure(PasswordReadFailure.notFound)
+            case .inaccessible:
+                return .failure(PasswordReadFailure.inaccessible)
+            }
+        }) { [weak self] result in
             self?.finishUnlock(result, startedAt: now, resumeMedia: resumeMedia)
         }
     }
 
+    private enum PasswordReadFailure: Error { case notFound, inaccessible }
+
     private func finishUnlock(_ result: Result<UnlockOutcome, Error>, startedAt now: Date, resumeMedia: Bool) {
         unlockInFlight = false
         guard var current = episode else { return }
+        if case .failure(let error as PasswordReadFailure) = result {
+            current.unlockAttemptAt = nil
+            if error == .inaccessible {
+                warning = .passwordUnavailable
+                current.unlockRetryAfter = now.addingTimeInterval(Self.attemptCooldown)
+            }
+            episode = current
+            return
+        }
+        clearWarning(.passwordUnavailable)
         var submitted = false
         switch result {
         case .success(.submitted):

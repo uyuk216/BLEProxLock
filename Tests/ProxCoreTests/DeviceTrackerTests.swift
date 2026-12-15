@@ -147,4 +147,68 @@ extension DeviceTrackerTests {
         tracker.ingest(rssi: -60, at: start.addingTimeInterval(1))
         XCTAssertEqual(tracker.presence(at: start.addingTimeInterval(1), strictOffsetDB: 0, screenLocked: true), .near)
     }
+
+    // MARK: disconnect grace (field: iPhone link drops ~10 s, IRK removed, lostTimeout 5 s)
+
+    private var fieldThresholds: DeviceThresholds {
+        DeviceThresholds(lockRSSI: -80, unlockRSSI: -60, lockDelay: 5, lostTimeout: 5, smoothing: 5)
+    }
+
+    func test_strongThenDisconnect_staysNearFor30s_thenAway() {
+        let t = DeviceTracker(thresholds: fieldThresholds)
+        t.ingest(rssi: -39, at: start)
+        XCTAssertEqual(t.presence(at: start, strictOffsetDB: 0), .near)
+        XCTAssertEqual(t.noteLinkDown(), 30)
+        XCTAssertTrue(t.disconnectGraceActive)
+        XCTAssertEqual(t.presence(at: start.addingTimeInterval(10), strictOffsetDB: 0), .near)
+        XCTAssertEqual(t.presence(at: start.addingTimeInterval(30), strictOffsetDB: 0), .near)
+        XCTAssertEqual(t.presence(at: start.addingTimeInterval(30.5), strictOffsetDB: 0), .away)
+    }
+
+    func test_weakThenDisconnect_awayAfterLostTimeout() {
+        let t = DeviceTracker(thresholds: DeviceThresholds(lockRSSI: -80, unlockRSSI: -60, lockDelay: 100,
+                                                           lostTimeout: 5, smoothing: 5))
+        t.ingest(rssi: -60, at: start)
+        XCTAssertEqual(t.presence(at: start, strictOffsetDB: 0), .near)
+        t.ingest(rssi: -100, at: start.addingTimeInterval(1)) // average -80: at the lock threshold
+        XCTAssertNil(t.noteLinkDown())
+        XCTAssertFalse(t.disconnectGraceActive)
+        XCTAssertEqual(t.presence(at: start.addingTimeInterval(5.5), strictOffsetDB: 0), .near)
+        XCTAssertEqual(t.presence(at: start.addingTimeInterval(6.5), strictOffsetDB: 0), .away)
+    }
+
+    func test_disconnect_samplesResumeWithinGrace_nearContinues() {
+        let t = DeviceTracker(thresholds: fieldThresholds)
+        t.ingest(rssi: -40, at: start)
+        t.noteLinkDown()
+        XCTAssertEqual(t.presence(at: start.addingTimeInterval(10), strictOffsetDB: 0), .near)
+        t.ingest(rssi: -42, at: start.addingTimeInterval(10))
+        XCTAssertFalse(t.disconnectGraceActive)
+        XCTAssertEqual(t.presence(at: start.addingTimeInterval(12), strictOffsetDB: 0), .near)
+        // Grace is over: normal lostTimeout applies to later silence.
+        XCTAssertEqual(t.presence(at: start.addingTimeInterval(15.5), strictOffsetDB: 0), .away)
+    }
+
+    func test_disconnectGrace_weakReadingsStillUseLockDelay() {
+        let t = DeviceTracker(thresholds: DeviceThresholds(lockRSSI: -80, unlockRSSI: -60, lockDelay: 5,
+                                                           lostTimeout: 5, smoothing: 1))
+        t.ingest(rssi: -40, at: start)
+        t.noteLinkDown()
+        t.ingest(rssi: -95, at: start.addingTimeInterval(2)) // weak advertisement while reconnecting
+        XCTAssertEqual(t.presence(at: start.addingTimeInterval(7.5), strictOffsetDB: 0), .away)
+    }
+
+    func test_disconnectGrace_neverShortensLongLostTimeout() {
+        let t = DeviceTracker(thresholds: DeviceThresholds(lostTimeout: 60))
+        t.ingest(rssi: -40, at: start)
+        XCTAssertEqual(t.noteLinkDown(), 60)
+    }
+
+    func test_reset_clearsDisconnectGrace() {
+        let t = DeviceTracker(thresholds: fieldThresholds)
+        t.ingest(rssi: -40, at: start)
+        t.noteLinkDown()
+        t.reset()
+        XCTAssertFalse(t.disconnectGraceActive)
+    }
 }
