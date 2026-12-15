@@ -217,4 +217,45 @@ final class BLEScannerTests: XCTestCase {
         backoff.reset()
         XCTAssertEqual(backoff.nextDelay(), 1)
     }
+
+    // MARK: - Link drops (field data 2026-12-15)
+
+    func testReconnectIsImmediateAfterHealthyConnectionDrop() {
+        var policy = ReconnectPolicy()
+        policy.noteConnected()
+        policy.notePeerDisconnect(connectedFor: 90)
+        XCTAssertEqual(policy.nextDelay(), 0)
+        XCTAssertEqual(policy.nextDelay(), 0)
+        XCTAssertEqual(policy.nextDelay(), 0)
+        // Repeated failures after that fall back to the exponential backoff.
+        XCTAssertEqual((0..<4).map { _ in policy.nextDelay() }, [1, 2, 4, 8])
+    }
+
+    func testReconnectKeepsBackoffForConnectFailuresAndShortLinks() {
+        var policy = ReconnectPolicy()
+        XCTAssertEqual((0..<3).map { _ in policy.nextDelay() }, [1, 2, 4])
+        policy.noteConnected()
+        policy.notePeerDisconnect(connectedFor: 1)   // dropped right after connecting
+        XCTAssertEqual(policy.nextDelay(), 1)
+        XCTAssertEqual(policy.nextDelay(), 2)
+        // A later healthy link restores immediate reconnects.
+        policy.noteConnected()
+        policy.notePeerDisconnect(connectedFor: ReconnectPolicy.healthyDuration)
+        XCTAssertEqual(policy.nextDelay(), 0)
+    }
+
+    func testConnectModeUsesAdvertisementsOnlyWhileDisconnected() {
+        XCTAssertTrue(SampleRouting.accepts(tracking: .connect, source: .advertisement, connected: false))
+        XCTAssertFalse(SampleRouting.accepts(tracking: .connect, source: .connection, connected: false))
+        // Connected: only the GATT RSSI reads, never both (no double samples).
+        XCTAssertTrue(SampleRouting.accepts(tracking: .connect, source: .connection, connected: true))
+        XCTAssertFalse(SampleRouting.accepts(tracking: .connect, source: .advertisement, connected: true))
+    }
+
+    func testAdvertiseModeIgnoresConnectionState() {
+        for connected in [false, true] {
+            XCTAssertTrue(SampleRouting.accepts(tracking: .advertise, source: .advertisement, connected: connected))
+            XCTAssertFalse(SampleRouting.accepts(tracking: .advertise, source: .connection, connected: connected))
+        }
+    }
 }

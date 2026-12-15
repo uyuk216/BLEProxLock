@@ -225,7 +225,10 @@ final class AppModel: ObservableObject {
         screenLocked = screen.isLocked
         refreshLaunchAtLogin()
         // Launch is a fresh observation window: no lock during grace, router refreshed first.
-        queue.sync { [coordinator] in coordinator.beginObservationWindow() }
+        queue.sync { [coordinator] in
+            coordinator.onTrackersReset = { [weak self] reason in self?.diag("trackers reset: \(reason)") }
+            coordinator.beginObservationWindow()
+        }
         startTimers()
         scheduleAccessibilityRecheckAfterBoot()
         // Developer hook for scripts/screenshots.sh: open Settings on a tab at launch.

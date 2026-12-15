@@ -982,4 +982,63 @@ extension CoordinatorTests {
         f.advance(Coordinator.attemptCooldown); f.sample(-30); c.tick()
         XCTAssertNotNil(pending)
     }
+
+    // MARK: - Link drops (field data 2026-12-15)
+
+    /// Connect-mode phone next to the Mac whose GATT link drops for longer than lostTimeout;
+    /// advertisement samples (same id) keep arriving at ~1 Hz while reconnecting.
+    func test_advertisementFallbackSamples_keepDeviceNearWhileLinkIsDown() {
+        let f = Fixture()
+        f.settings.devices[0].thresholds = DeviceThresholds(lockDelay: 5, lostTimeout: 10, smoothing: 5)
+        let c = f.makeCoordinator()
+        c.sleepGapThreshold = 5
+        for _ in 0..<8 { f.advance(0.25); f.sample(-42); c.tick() }   // connected, 4 Hz reads
+        XCTAssertEqual(c.status().devices.first?.presence, .near)
+        for second in 0..<60 {                                        // link down for 60 s
+            for quarter in 0..<4 {
+                f.advance(0.25)
+                if quarter == 0 { f.sample(second % 2 == 0 ? -44 : -47) }
+                c.tick()
+                XCTAssertEqual(c.status().devices.first?.presence, .near)
+            }
+        }
+        XCTAssertEqual(f.screen.lockCalls, 0)
+    }
+
+    func test_reconnectGap_doesNotResetTracker() {
+        let f = Fixture()
+        f.settings.devices[0].thresholds = DeviceThresholds(lockDelay: 5, lostTimeout: 10, smoothing: 5)
+        let c = f.makeCoordinator()
+        c.sleepGapThreshold = 5
+        var resets: [String] = []
+        c.onTrackersReset = { resets.append($0) }
+        for _ in 0..<8 { f.advance(0.25); f.sample(-42); c.tick() }
+        // Link drops for 3 s with no samples, then reconnects.
+        for _ in 0..<12 {
+            f.advance(0.25); c.tick()
+            XCTAssertEqual(c.status().devices.first?.presence, .near)
+            XCTAssertEqual(c.status().devices.first?.rssi, -42)
+        }
+        f.advance(0.25); f.sample(-43); c.tick()
+        XCTAssertEqual(c.status().devices.first?.presence, .near)
+        XCTAssertEqual(resets, [])
+    }
+
+    func test_sessionBlipAndSpuriousWake_doNotResetTrackers() {
+        let f = Fixture()
+        let c = f.makeCoordinator()
+        c.sleepGapThreshold = 5
+        var resets: [String] = []
+        c.onTrackersReset = { resets.append($0) }
+        f.sample(-42); c.tick()
+        c.noteSessionActive(false); f.advance(0.25); c.tick()
+        c.noteSessionActive(true)
+        c.noteDidWake()                     // no willSleep, ticks never stopped
+        XCTAssertEqual(c.status().devices.first?.rssi, -42)
+        XCTAssertEqual(resets, [])
+        // A real sleep still starts a fresh window.
+        c.noteWillSleep(); f.advance(30); c.noteDidWake()
+        XCTAssertEqual(resets, ["wake"])
+        XCTAssertNil(c.status().devices.first?.rssi)
+    }
 }

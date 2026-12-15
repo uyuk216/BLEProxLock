@@ -103,6 +103,9 @@ public final class Coordinator {
     public private(set) var warning: CoordinatorWarning?
     /// Runtime-only role override (not persisted). Same serial context as tick.
     public var ignoredDeviceIDs: Set<String> = []
+    /// Called (same serial context) whenever tracker state is discarded, with a short reason
+    /// such as "wake" or "manual-unlock". Diagnostics only; never carries secrets.
+    public var onTrackersReset: ((String) -> Void)?
 
     public static let attemptCooldown: TimeInterval = 10
     public static let maxLockAttempts = 3
@@ -146,6 +149,10 @@ public final class Coordinator {
     private var lastTickAt: Date?
     private var sleepingSince: Date?
     private var sessionActive = true
+    private var sessionInactiveSince: Date?
+    /// A session resign/become pair shorter than this, during which ticks kept running, is
+    /// treated as a blip (no fresh window): no time passed in which samples could go stale.
+    public var sessionBlipThreshold: TimeInterval = 5
     /// Set by a fresh window after sleep / session switch; the first lock episode observed
     /// right after it counts as manual unless the Coordinator caused it.
     private var wakeLockCheck = false
@@ -206,7 +213,7 @@ public final class Coordinator {
         for device in settings.devices {
             trackers[device.id] = DeviceTracker(thresholds: device.thresholds)
         }
-        resetTrackers(at: clock())
+        resetTrackers(at: clock(), reason: "launch")
         self.source.onSample = { [weak self] id, rssi, at in
             self?.trackers[id]?.ingest(rssi: rssi, at: at)
         }
@@ -263,8 +270,12 @@ public final class Coordinator {
     /// grace period, and no decision is made until a router refresh started after this call
     /// succeeds (or the grace period ends).
     public func beginObservationWindow() {
+        beginObservationWindow(reason: "observation-window")
+    }
+
+    private func beginObservationWindow(reason: String) {
         let now = clock()
-        resetTrackers(at: now)
+        resetTrackers(at: now, reason: reason)
         let grace = settings.devices.map(\.thresholds.lostTimeout).max() ?? 0
         lockGraceUntil = now.addingTimeInterval(grace)
         lockAttempts = 0
@@ -285,8 +296,15 @@ public final class Coordinator {
     /// The system woke: start a fresh observation window. A lock present now is treated as
     /// manual unless this Coordinator requested it before sleeping.
     public func noteDidWake() {
+        let now = clock()
+        // A wake notification without a preceding sleep notification while ticks kept running
+        // (no tick gap) means no time passed in which samples could go stale: keep trackers.
+        if sleepingSince == nil, let last = lastTickAt,
+           now.timeIntervalSince(last) <= sleepGapThreshold {
+            return
+        }
         sleepingSince = nil
-        beginFreshWindowAfterPause()
+        beginFreshWindowAfterPause(reason: "wake")
     }
 
     /// Fast user switching: while this login session is not the active console session, no
@@ -294,12 +312,23 @@ public final class Coordinator {
     public func noteSessionActive(_ active: Bool) {
         guard active != sessionActive else { return }
         sessionActive = active
-        if active { beginFreshWindowAfterPause() }
+        let now = clock()
+        if !active {
+            sessionInactiveSince = now
+            return
+        }
+        let since = sessionInactiveSince
+        sessionInactiveSince = nil
+        if let since, now.timeIntervalSince(since) < sessionBlipThreshold,
+           let last = lastTickAt, now.timeIntervalSince(last) <= sleepGapThreshold {
+            return
+        }
+        beginFreshWindowAfterPause(reason: "session-active")
     }
 
-    private func beginFreshWindowAfterPause() {
+    private func beginFreshWindowAfterPause(reason: String) {
         let coordinatorLockPending = pendingLockOrigin?.origin == .coordinator
-        beginObservationWindow()
+        beginObservationWindow(reason: reason)
         absenceSinceLastPresent = false
         if var current = episode, !current.coordinatorCaused {
             current.autoUnlockAllowed = false
@@ -356,11 +385,12 @@ public final class Coordinator {
         return routerFreshForWindow || now >= lockGraceUntil
     }
 
-    private func resetTrackers(at now: Date) {
+    private func resetTrackers(at now: Date, reason: String) {
         for (id, tracker) in trackers {
             tracker.reset()
             graceStartedAt[id] = now
         }
+        onTrackersReset?(reason)
     }
 
     private func effectiveLocked(at now: Date) -> Bool {
@@ -443,12 +473,12 @@ public final class Coordinator {
         if gap {
             // Woke from sleep (or the process stalled): samples are stale.
             sleepingSince = nil
-            beginFreshWindowAfterPause()
+            beginFreshWindowAfterPause(reason: "tick-gap")
         }
         if let since = sleepingSince {
             guard tickAt.timeIntervalSince(since) > Self.sleepSuspendLimit else { return }
             sleepingSince = nil
-            beginFreshWindowAfterPause()
+            beginFreshWindowAfterPause(reason: "sleep-timeout")
         }
         guard sessionActive, !unlockInFlight else { return }
         guard source.isAvailable else {
@@ -460,7 +490,7 @@ public final class Coordinator {
 
         let now = clock()
         if !sourceWasAvailable {
-            resetTrackers(at: now)
+            resetTrackers(at: now, reason: "bluetooth-available")
             sourceWasAvailable = true
         }
         if let pending = pendingLockOrigin, now.timeIntervalSince(pending.at) > Self.lockOriginWindow {
@@ -482,7 +512,7 @@ public final class Coordinator {
                 // Manual unlock: pause, then restart observation so stale "away" state from
                 // before the unlock cannot re-lock; devices must be seen near again first.
                 suppressAutoLock(until: now.addingTimeInterval(Self.manualUnlockSuppression), reason: .manualUnlock)
-                resetTrackers(at: now)
+                resetTrackers(at: now, reason: "manual-unlock")
                 autoLockArmed = false
                 absenceSinceLastPresent = false
                 // The user handled this episode; never resume media on their behalf later.

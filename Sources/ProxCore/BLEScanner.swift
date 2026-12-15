@@ -20,6 +20,55 @@ public struct ReconnectBackoff {
     public mutating func reset() { delay = 1 }
 }
 
+/// Reconnect timing for one connect-mode device. A peer-initiated drop of a link that
+/// stayed up for `healthyDuration` reconnects immediately for the next few attempts;
+/// repeated connect failures (and links that drop right after connecting) keep the
+/// exponential backoff so a misbehaving peer cannot cause a tight loop.
+struct ReconnectPolicy {
+    static let immediateAttemptsAfterHealthyDrop = 3
+    static let healthyDuration: TimeInterval = 5
+
+    private var backoff = ReconnectBackoff()
+    private var immediateLeft = 0
+
+    mutating func noteConnected() {
+        backoff.reset()
+        immediateLeft = 0
+    }
+
+    /// `connectedFor`: how long the link was up before the peer dropped it.
+    mutating func notePeerDisconnect(connectedFor: TimeInterval) {
+        guard connectedFor >= Self.healthyDuration else { return }
+        backoff.reset()
+        immediateLeft = Self.immediateAttemptsAfterHealthyDrop
+    }
+
+    mutating func nextDelay() -> TimeInterval {
+        if immediateLeft > 0 {
+            immediateLeft -= 1
+            return 0
+        }
+        return backoff.nextDelay()
+    }
+}
+
+/// Where an RSSI reading came from. Internal only: the Coordinator sees one stream.
+enum SampleSource { case connection, advertisement }
+
+enum SampleRouting {
+    /// Connect-mode devices use advertisement RSSI only while the GATT link is down, so a
+    /// dropped link does not starve the tracker, and never both sources at once (which
+    /// would double-count jitter).
+    static func accepts(tracking: TrackingMode, source: SampleSource, connected: Bool) -> Bool {
+        switch (tracking, source) {
+        case (.advertise, .advertisement): return true
+        case (.advertise, .connection): return false
+        case (.connect, .connection): return connected
+        case (.connect, .advertisement): return !connected
+        }
+    }
+}
+
 /// Pure lifecycle decisions, including acknowledgements that arrive after the
 /// bounded cancellation fence. CoreBluetooth terminal callbacks carry no token.
 struct ConnectionAttempt {
@@ -116,7 +165,8 @@ public final class BLEScanner: NSObject, SignalSource {
     private var consecutiveConnectionFailures: [UUID: Int] = [:]
     private var connected: Set<UUID> = []
     private var cancelling: Set<UUID> = []
-    private var backoffs: [UUID: ReconnectBackoff] = [:]
+    private var backoffs: [UUID: ReconnectPolicy] = [:]
+    private var connectedSince: [UUID: Date] = [:]
     private var retries: [UUID: (token: UUID, work: DispatchWorkItem, ready: Bool)] = [:]
     private var connectWatchdogs: [UUID: DispatchWorkItem] = [:]
     private var cancellationFallbacks: [UUID: DispatchWorkItem] = [:]
@@ -178,6 +228,7 @@ public final class BLEScanner: NSObject, SignalSource {
                 let inFlight = self.connecting.contains(id) || self.connected.contains(id)
                     || self.cancelling.contains(id) || peripheral.state != .disconnected
                 self.connected.remove(id)
+                self.connectedSince.removeValue(forKey: id)
                 self.connecting.remove(id)
                 self.connectWatchdogs.removeValue(forKey: id)?.cancel()
                 self.retrievedIdentifiers.remove(id)
@@ -267,8 +318,10 @@ public final class BLEScanner: NSObject, SignalSource {
 
     private func refreshScan() {
         guard canUseBluetooth else { return }
+        // Connect-mode devices are scanned for whenever their link is down: to learn the
+        // UUID, and to keep presence fed from advertisements while reconnecting.
         let needed = discoveryHandler != nil || devices.contains { id, config in
-            config.tracking == .advertise || peripherals[id] == nil
+            config.tracking == .advertise || !connected.contains(id)
         }
         if needed && !central.isScanning {
             central.scanForPeripherals(withServices: nil,
@@ -309,7 +362,7 @@ public final class BLEScanner: NSObject, SignalSource {
 
     private func scheduleReconnect(_ id: UUID) {
         guard canUseBluetooth, devices[id]?.tracking == .connect, retries[id] == nil else { return }
-        var backoff = backoffs[id] ?? ReconnectBackoff()
+        var backoff = backoffs[id] ?? ReconnectPolicy()
         let delay = backoff.nextDelay()
         backoffs[id] = backoff
         let token = UUID()
@@ -353,6 +406,7 @@ public final class BLEScanner: NSObject, SignalSource {
         peripherals.removeAll()
         connecting.removeAll()
         connected.removeAll()
+        connectedSince.removeAll()
         cancelling.removeAll()
         attempts.removeAll()
         // Preserve backoff until a successful connection (including power cycles).
@@ -392,7 +446,9 @@ extension BLEScanner: CBCentralManagerDelegate, CBPeripheralDelegate {
         }
         let value = RSSI.intValue
         guard isValidRSSI(value) else { return }
-        if let config = devices[id], config.tracking == .advertise {
+        if let config = devices[id],
+           SampleRouting.accepts(tracking: config.tracking, source: .advertisement,
+                                 connected: connected.contains(id)) {
             emit(id: config.id, rssi: value)
         }
         if let handler = discoveryHandler {
@@ -418,7 +474,8 @@ extension BLEScanner: CBCentralManagerDelegate, CBPeripheralDelegate {
         connected.insert(id)
         consecutiveConnectionFailures.removeValue(forKey: id)
         retrievedIdentifiers.remove(id)
-        backoffs[id] = ReconnectBackoff()
+        backoffs[id, default: ReconnectPolicy()].noteConnected()
+        connectedSince[id] = clock()
         retries.removeValue(forKey: id)?.work.cancel()
         peripheral.delegate = self
         peripheral.readRSSI()
@@ -460,6 +517,12 @@ extension BLEScanner: CBCentralManagerDelegate, CBPeripheralDelegate {
         guard outcome != .ignored else { return }
         let id = peripheral.identifier
         if outcome == .ended {
+            if let since = connectedSince.removeValue(forKey: id), !cancel,
+               devices[id]?.tracking == .connect {
+                // Peer-initiated drop (or link loss) of a connection we had.
+                backoffs[id, default: ReconnectPolicy()].notePeerDisconnect(
+                    connectedFor: clock().timeIntervalSince(since))
+            }
             connected.remove(id)
             connecting.remove(id)
             connectWatchdogs.removeValue(forKey: id)?.cancel()
@@ -512,8 +575,9 @@ extension BLEScanner: CBCentralManagerDelegate, CBPeripheralDelegate {
 
     public func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
         let id = peripheral.identifier
-        guard error == nil, peripherals[id] === peripheral, connected.contains(id),
-              let config = devices[id], config.tracking == .connect else { return }
+        guard error == nil, peripherals[id] === peripheral, let config = devices[id],
+              SampleRouting.accepts(tracking: config.tracking, source: .connection,
+                                    connected: connected.contains(id)) else { return }
         emit(id: config.id, rssi: RSSI.intValue)
     }
 }
